@@ -22,6 +22,9 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 /// WinMM exposes at most 32 buttons per joystick.
 pub const MAX_BUTTON: u8 = 32;
 
+/// Highest virtual-key code of a keyboard binding.
+pub const MAX_KEY: u8 = 254;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     #[error("i/o error on {path}: {source}")]
@@ -337,9 +340,14 @@ impl Settings {
             ));
         }
         for b in &self.bindings {
-            if b.button == 0 || b.button > MAX_BUTTON {
+            let max = if b.device.is_keyboard() {
+                MAX_KEY
+            } else {
+                MAX_BUTTON
+            };
+            if b.button == 0 || b.button > max {
                 problems.push(format!(
-                    "binding for {:?} has button {} (must be 1..={MAX_BUTTON})",
+                    "binding for {:?} has button {} (must be 1..={max})",
                     b.action, b.button
                 ));
             }
@@ -743,5 +751,33 @@ mod tests {
         };
         st.save(&path).unwrap();
         assert_eq!(RuntimeState::load(&path), st);
+    }
+
+    #[test]
+    fn keyboard_bindings_allow_key_codes_up_to_254() {
+        let mut s = sample();
+        s.bindings.push(Binding {
+            action: BindingAction::Calibration,
+            device: DeviceSignature::keyboard(),
+            button: 0x78, // F9
+        });
+        s.validate().unwrap();
+        assert_eq!(Settings::parse(&s.to_json()).unwrap(), s);
+
+        // The same number on a real controller is out of range.
+        s.bindings[1].device = DeviceSignature::new(0x1FC9, 0x8253);
+        assert!(s.validate().is_err());
+        s.bindings[1].device = DeviceSignature::keyboard();
+        s.bindings[1].button = 255;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn keyboard_signature_is_recognised_case_insensitively() {
+        assert!(DeviceSignature::keyboard().is_keyboard());
+        let mut k = DeviceSignature::keyboard();
+        k.pid = "4b42".into();
+        assert!(k.is_keyboard());
+        assert!(!DeviceSignature::new(0x1FC9, 0x8253).is_keyboard());
     }
 }

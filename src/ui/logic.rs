@@ -193,7 +193,8 @@ pub fn find_known(settings: &Settings, sig: &DeviceSignature) -> Option<usize> {
 }
 
 pub fn is_visible(settings: &Settings, sig: &DeviceSignature) -> bool {
-    find_known(settings, sig).is_some_and(|i| settings.devices[i].visible)
+    // The keyboard is always available and needs no ticking.
+    sig.is_keyboard() || find_known(settings, sig).is_some_and(|i| settings.devices[i].visible)
 }
 
 /// Show/hide a device in the pickers. Unknown devices are added to `settings.devices`.
@@ -217,8 +218,18 @@ pub fn visible_signatures(settings: &Settings) -> Vec<DeviceSignature> {
         .collect()
 }
 
+/// What the Buttons tab can bind: the keyboard (always) and the devices ticked "show".
+pub fn binding_devices(settings: &Settings) -> Vec<DeviceSignature> {
+    let mut devices = vec![DeviceSignature::keyboard()];
+    devices.extend(visible_signatures(settings));
+    devices
+}
+
 /// `Ascher F28-SC (1FC9:8253)` plus the serial if there is one.
 pub fn device_label(sig: &DeviceSignature) -> String {
+    if sig.is_keyboard() {
+        return "Keyboard".to_string();
+    }
     let id = format!("{}:{}", sig.vid.to_uppercase(), sig.pid.to_uppercase());
     let base = match sig.name.as_deref().filter(|n| !n.trim().is_empty()) {
         Some(name) => format!("{name} ({id})"),
@@ -960,5 +971,21 @@ mod tests {
         // nothing changed: state clears
         assert!(!g.poll(false, false, ms(3000)));
         assert!(!g.poll(true, false, ms(3001)));
+    }
+
+    #[test]
+    fn the_keyboard_is_always_a_binding_device() {
+        let s = Settings::default();
+        let devices = binding_devices(&s);
+        assert_eq!(devices.len(), 1);
+        assert!(devices[0].is_keyboard());
+        assert!(is_visible(&s, &DeviceSignature::keyboard()));
+        assert_eq!(device_label(&DeviceSignature::keyboard()), "Keyboard");
+
+        let mut s = s;
+        set_device_visible(&mut s, &DeviceSignature::new(0x1FC9, 0x8253), true);
+        let devices = binding_devices(&s);
+        assert_eq!(devices.len(), 2);
+        assert!(devices[0].is_keyboard(), "keyboard first");
     }
 }

@@ -142,6 +142,9 @@ struct SettingsApp {
     /// Real exit requested (tray Exit): the next close is not turned into "hide".
     quitting: bool,
     hidden: bool,
+    /// Frames left in which a window that should start hidden is told again to stay hidden:
+    /// the first frame can show it despite `with_visible(false)`.
+    startup_hide_frames: u8,
     paused: bool,
     last_shared_paused: bool,
     /// Cached state of the registry Run key (reading it every frame would be wasteful).
@@ -193,6 +196,7 @@ impl SettingsApp {
             tray,
             quitting: false,
             hidden,
+            startup_hide_frames: if hidden { 10 } else { 0 },
             paused,
             autostart_registered,
             status: None,
@@ -308,6 +312,13 @@ impl SettingsApp {
     // ---- per-frame background work (also runs while the window is hidden)
 
     fn process_background(&mut self, ctx: &egui::Context) {
+        if self.startup_hide_frames > 0 {
+            self.startup_hide_frames -= 1;
+            if self.hidden {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
         // Snapshot of the engine state.
         if let Ok(s) = self.ui.shared.read() {
             self.shared = s.clone();
@@ -392,6 +403,25 @@ impl SettingsApp {
         let target = job.target;
         self.capture_job = None;
         match outcome {
+            CaptureOutcome::Pressed(sig, button) if sig.is_keyboard() => match target {
+                CaptureTarget::Identify => {
+                    self.capture_note = Some(
+                        "That was a keyboard key. Keys need no identifying: bind them in the \
+                         Buttons tab."
+                            .into(),
+                    );
+                }
+                CaptureTarget::Binding(i) => {
+                    if let Some(b) = self.draft.bindings.get_mut(i) {
+                        b.device = sig;
+                        b.button = button;
+                        self.capture_note = Some(format!(
+                            "Bound the {} key",
+                            crate::input::keyboard::key_name(button)
+                        ));
+                    }
+                }
+            },
             CaptureOutcome::Pressed(sig, button) => {
                 if !logic::is_visible(&self.draft, &sig) {
                     logic::set_device_visible(&mut self.draft, &sig, true);

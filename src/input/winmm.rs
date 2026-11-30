@@ -19,6 +19,7 @@ use windows::Win32::Media::Multimedia::{
 };
 
 use super::discovery;
+use super::keyboard::{KeyTracker, Win32Keys, watched_keys};
 use crate::core::types::{DeviceSignature, EngineEvent, InputEvent};
 
 /// Number of WinMM joystick slots (`joyGetNumDevs()` is 16 on current Windows).
@@ -257,15 +258,36 @@ fn forward(presses: Vec<Press>, events: &Sender<EngineEvent>) -> bool {
     true
 }
 
+/// Forward key presses (as button presses of the keyboard pseudo-device) to the engine.
+/// Returns `false` once the receiver is gone.
+fn forward_keys(keys: Vec<u8>, events: &Sender<EngineEvent>) -> bool {
+    for vk in keys {
+        let ev = EngineEvent::Input(InputEvent::ButtonDown {
+            device: DeviceSignature::keyboard(),
+            button: vk,
+        });
+        if events.send(ev).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn spawn_input_thread(events: Sender<EngineEvent>) -> std::thread::JoinHandle<()> {
     STOP.store(false, Ordering::SeqCst);
     std::thread::Builder::new()
         .name("input".into())
         .spawn(move || {
             let mut tracker = Tracker::new(Win32Joy, RESCAN_EVERY);
+            let mut key_tracker = KeyTracker::default();
             let mut next = Instant::now();
             while !STOP.load(Ordering::SeqCst) {
                 if !forward(tracker.poll(), &events) {
+                    break;
+                }
+                // Only the keys that are bound are read (see `keyboard::set_watched_keys`).
+                let keys = key_tracker.poll(&mut Win32Keys, &watched_keys());
+                if !forward_keys(keys, &events) {
                     break;
                 }
                 // Fixed-rate schedule so a slow poll does not stretch the period.
@@ -285,6 +307,8 @@ pub fn spawn_input_thread(events: Sender<EngineEvent>) -> std::thread::JoinHandl
 /// Wait for the first rising edge on any slot, or until `timeout`. The state of every slot at the
 /// start (and of any device that appears meanwhile) is the baseline, so buttons that are already
 /// held do not count.
+/// Joystick-only capture; the app uses `input::capture_any`, which also watches keys.
+#[cfg(test)]
 pub fn capture_with<R: SlotReader>(
     reader: R,
     timeout: Duration,

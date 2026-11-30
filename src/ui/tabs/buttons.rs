@@ -9,12 +9,16 @@ use crate::{
         settings::{Binding, BindingAction, MAX_BUTTON},
         types::DeviceSignature,
     },
+    input::keyboard,
     ui::{
         SettingsApp,
         capture::CaptureTarget,
-        logic::{self, device_label, is_visible, visible_signatures},
+        logic::{self, binding_devices, device_label, is_visible, visible_signatures},
     },
 };
+
+/// F9: the key a new keyboard binding starts on.
+const KEY_DEFAULT: u8 = 0x78;
 
 fn action_label(a: BindingAction) -> &'static str {
     match a {
@@ -30,10 +34,13 @@ impl SettingsApp {
             "Buttons",
             "Each press opens the list (highlighting the active entry), more presses step \
              through it, and the highlighted entry is applied after the selection timeout. \
-             Several buttons per action are fine, for example one on each rim.",
+             Controller buttons and PC keyboard keys both work, and several per action are \
+             fine, for example one on each rim. A bound key still reaches the game and every \
+             other program, so function keys or the numeric keypad are good choices.",
         );
 
         let visible = visible_signatures(&self.draft);
+        let pickable = binding_devices(&self.draft);
         let mut remove: Option<usize> = None;
         let mut start_bind: Option<usize> = None;
         let mut cancel_bind = false;
@@ -55,7 +62,7 @@ impl SettingsApp {
                 .num_columns(5)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    for h in ["Action", "Device", "Button", "", ""] {
+                    for h in ["Action", "Device", "Button / key", "", ""] {
                         ui.strong(h);
                     }
                     ui.end_row();
@@ -80,22 +87,36 @@ impl SettingsApp {
                             .selected_text(label)
                             .width(260.0)
                             .show_ui(ui, |ui| {
-                                for sig in &visible {
+                                for sig in &pickable {
                                     let selected = logic::same_device(sig, &binding.device);
                                     if ui.selectable_label(selected, device_label(sig)).clicked() {
                                         binding.device = sig.clone();
+                                        // Keep the number meaningful for the new kind of device.
+                                        if sig.is_keyboard() {
+                                            if !keyboard::is_bindable(binding.button) {
+                                                binding.button = KEY_DEFAULT;
+                                            }
+                                        } else {
+                                            binding.button = binding.button.min(MAX_BUTTON);
+                                        }
                                     }
                                 }
                                 if visible.is_empty() {
-                                    ui.weak("Tick a device in the Devices tab first");
+                                    ui.weak(
+                                        "Tick a controller in the Devices tab to bind its buttons",
+                                    );
                                 }
                             });
 
-                        ui.add(
-                            egui::DragValue::new(&mut binding.button)
-                                .range(1..=MAX_BUTTON)
-                                .prefix("Button "),
-                        );
+                        if binding.device.is_keyboard() {
+                            ui.label(keyboard::key_name(binding.button));
+                        } else {
+                            ui.add(
+                                egui::DragValue::new(&mut binding.button)
+                                    .range(1..=MAX_BUTTON)
+                                    .prefix("Button "),
+                            );
+                        }
 
                         if binding_in_progress == Some(i) {
                             if ui.button("Cancel").clicked() {
@@ -126,24 +147,27 @@ impl SettingsApp {
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let default_device = visible.first().cloned();
+            // A ticked controller if there is one, otherwise the keyboard.
+            let default_device = visible
+                .first()
+                .cloned()
+                .unwrap_or_else(DeviceSignature::keyboard);
             for action in [BindingAction::Profile, BindingAction::Calibration] {
-                let add = ui.add_enabled(
-                    default_device.is_some(),
-                    egui::Button::new(format!("+ Add '{}' button", action_label(action))),
-                );
+                let add = ui.button(format!("+ Add '{}' button", action_label(action)));
                 if add.clicked() {
                     self.draft.bindings.push(Binding {
                         action,
-                        device: default_device
-                            .clone()
-                            .unwrap_or_else(|| DeviceSignature::new(0, 0)),
-                        button: 1,
+                        device: default_device.clone(),
+                        button: if default_device.is_keyboard() {
+                            KEY_DEFAULT
+                        } else {
+                            1
+                        },
                     });
                 }
             }
-            if default_device.is_none() {
-                warn_label(ui, "Tick a device in the Devices tab first.");
+            if visible.is_empty() {
+                ui.weak("No controllers shown yet (Devices tab). Keyboard keys work already.");
             }
         });
         ui.add_space(4.0);

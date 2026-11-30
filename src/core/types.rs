@@ -43,6 +43,21 @@ impl DeviceSignature {
         u16::from_str_radix(self.vid.trim(), 16).ok()
     }
 
+    /// The built-in pseudo-device for PC keyboard keys. Its "button" is the Windows virtual-key
+    /// code (see `input::keyboard`). Not a real USB id: 0000:4B42 ("KB").
+    pub fn keyboard() -> Self {
+        Self {
+            vid: "0000".into(),
+            pid: "4B42".into(),
+            name: Some("Keyboard".into()),
+            serial: None,
+        }
+    }
+
+    pub fn is_keyboard(&self) -> bool {
+        self.vid.trim().eq_ignore_ascii_case("0000") && self.pid.trim().eq_ignore_ascii_case("4B42")
+    }
+
     pub fn pid_u16(&self) -> Option<u16> {
         u16::from_str_radix(self.pid.trim(), 16).ok()
     }

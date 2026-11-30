@@ -1,6 +1,7 @@
 //! Controller input and device discovery (PLAN §3.6, §3.7). **Owner: Agent B.**
 
 pub mod discovery;
+pub mod keyboard;
 pub mod signature;
 pub mod winmm;
 
@@ -39,7 +40,42 @@ pub fn stop_input_thread() {
 /// on timeout. Call it from a worker thread, not the UI thread.
 pub fn capture_next_button(timeout: Duration) -> Option<(DeviceSignature, u8)> {
     let _active = CaptureGuard::begin();
-    winmm::capture_with(winmm::Win32Joy, timeout, winmm::POLL_INTERVAL)
+    capture_any(
+        winmm::Win32Joy,
+        keyboard::Win32Keys,
+        timeout,
+        winmm::POLL_INTERVAL,
+    )
+}
+
+/// Wait for the first rising edge on any controller button **or** any bindable keyboard key.
+/// Everything already held at the start is the baseline. A key press is reported on the
+/// keyboard pseudo-device with the virtual-key code as the button.
+pub fn capture_any<R: winmm::SlotReader, K: keyboard::KeyReader>(
+    joysticks: R,
+    mut keys: K,
+    timeout: Duration,
+    interval: Duration,
+) -> Option<(DeviceSignature, u8)> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut tracker = winmm::Tracker::new(joysticks, 1);
+    let mut key_tracker = keyboard::KeyTracker::default();
+    let all_keys = keyboard::KeySet::all_bindable();
+    tracker.poll();
+    key_tracker.poll(&mut keys, &all_keys); // baseline
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(interval.min(remaining));
+        if let Some(p) = tracker.poll().into_iter().next() {
+            return Some((p.signature, p.button));
+        }
+        if let Some(vk) = key_tracker.poll(&mut keys, &all_keys).into_iter().next() {
+            return Some((DeviceSignature::keyboard(), vk));
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+    }
 }
 
 /// Number of [`capture_next_button`] calls in progress.
@@ -314,5 +350,79 @@ mod tests {
         let col = lines[0].find("VID").unwrap();
         assert_eq!(lines[2].find("1FC9"), Some(col));
         assert_eq!(lines[3].find("046D"), Some(col));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use std::{cell::RefCell, collections::HashSet, rc::Rc};
+
+    use super::*;
+    use crate::input::winmm::{SlotCaps, SlotReader};
+
+    /// No joystick connected.
+    struct NoJoysticks;
+
+    impl SlotReader for NoJoysticks {
+        fn buttons(&mut self, _slot: u32) -> Option<u32> {
+            None
+        }
+        fn caps(&mut self, _slot: u32) -> Option<SlotCaps> {
+            None
+        }
+    }
+
+    /// Keys come down after `after` reads of key 0x78 (one read per poll).
+    struct ScriptedKeys {
+        down: Rc<RefCell<HashSet<u8>>>,
+        reads_of_f9: u32,
+        press_after: u32,
+        key: u8,
+    }
+
+    impl keyboard::KeyReader for ScriptedKeys {
+        fn is_down(&mut self, vk: u8) -> bool {
+            if vk == 0x78 {
+                self.reads_of_f9 += 1;
+                if self.reads_of_f9 > self.press_after {
+                    self.down.borrow_mut().insert(self.key);
+                }
+            }
+            self.down.borrow().contains(&vk)
+        }
+    }
+
+    fn keys(press_after: u32, key: u8, already_held: &[u8]) -> ScriptedKeys {
+        ScriptedKeys {
+            down: Rc::new(RefCell::new(already_held.iter().copied().collect())),
+            reads_of_f9: 0,
+            press_after,
+            key,
+        }
+    }
+
+    #[test]
+    fn a_key_press_is_reported_on_the_keyboard_device() {
+        let got = capture_any(
+            NoJoysticks,
+            keys(2, 0x78, &[]),
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+        );
+        let (device, button) = got.expect("a key press");
+        assert!(device.is_keyboard());
+        assert_eq!(button, 0x78);
+    }
+
+    #[test]
+    fn keys_held_at_the_start_do_not_count_and_timeout_gives_none() {
+        // F9 is held from the beginning (the baseline) and never goes up and down again.
+        let got = capture_any(
+            NoJoysticks,
+            keys(u32::MAX, 0x78, &[0x78]),
+            Duration::from_millis(60),
+            Duration::from_millis(5),
+        );
+        assert_eq!(got, None);
     }
 }

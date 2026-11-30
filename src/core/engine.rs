@@ -27,6 +27,9 @@ use super::{
 };
 use crate::{auto::rules::RuleState, input::signature};
 
+/// Receives the bound keyboard keys (virtual-key codes).
+pub type WatchKeys = Box<dyn Fn(&[u8]) + Send>;
+
 /// Side effects the engine does not own, injected so tests can observe or fake them.
 pub struct Hooks {
     /// Speak the applied entry (only called when `general.speak` is on).
@@ -35,6 +38,9 @@ pub struct Hooks {
     pub capturing: Box<dyn Fn() -> bool + Send>,
     /// Where `state.json` (the active calibration) is saved. `None` disables saving.
     pub state_path: Option<PathBuf>,
+    /// Tell the input thread which keyboard keys (virtual-key codes) are bound, so it polls only
+    /// those.
+    pub watch_keys: WatchKeys,
 }
 
 impl Hooks {
@@ -44,6 +50,7 @@ impl Hooks {
             speak: Box::new(crate::platform::tts::speak),
             capturing: Box::new(crate::input::capture_active),
             state_path: Some(super::paths::state_path()),
+            watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
         }
     }
 }
@@ -80,7 +87,7 @@ impl Engine {
         hooks: Hooks,
     ) -> Self {
         let timeout = timeout_of(&settings);
-        Self {
+        let engine = Self {
             profile_sel: Selector::new(SelectorKind::Profile, timeout),
             calibration_sel: Selector::new(SelectorKind::Calibration, timeout),
             settings,
@@ -94,7 +101,9 @@ impl Engine {
             active_calibration,
             paused: false,
             calibration_cmds: VecDeque::new(),
-        }
+        };
+        engine.sync_watched_keys();
+        engine
     }
 
     /// Run until `Shutdown` or until every sender is gone.
@@ -105,6 +114,18 @@ impl Engine {
             }
         }
         let _ = self.overlay.send(OverlayCmd::Hide);
+    }
+
+    /// Keyboard keys that have a binding.
+    fn sync_watched_keys(&self) {
+        let keys: Vec<u8> = self
+            .settings
+            .bindings
+            .iter()
+            .filter(|b| b.device.is_keyboard())
+            .map(|b| b.button)
+            .collect();
+        (self.hooks.watch_keys)(&keys);
     }
 
     /// Handle one event. Returns `false` when the engine should stop.
@@ -449,6 +470,7 @@ impl Engine {
                 .send(OverlayCmd::Reconfigure(settings.overlay.clone()));
         }
         self.settings = settings;
+        self.sync_watched_keys();
     }
 
     // ------------------------------------------------------------------ feedback
@@ -515,6 +537,7 @@ mod tests {
         shared: Arc<RwLock<SharedState>>,
         spoken: Arc<Mutex<Vec<String>>>,
         capturing: Arc<AtomicBool>,
+        watched: Arc<Mutex<Vec<u8>>>,
         t0: Instant,
     }
 
@@ -564,6 +587,7 @@ mod tests {
         let shared = Arc::new(RwLock::new(SharedState::default()));
         let spoken = Arc::new(Mutex::new(Vec::new()));
         let capturing = Arc::new(AtomicBool::new(false));
+        let watched = Arc::new(Mutex::new(Vec::new()));
         let hooks = Hooks {
             speak: {
                 let spoken = spoken.clone();
@@ -574,6 +598,10 @@ mod tests {
                 Box::new(move || c.load(Ordering::SeqCst))
             },
             state_path: None,
+            watch_keys: {
+                let w = watched.clone();
+                Box::new(move |k| *w.lock().unwrap() = k.to_vec())
+            },
         };
         let mut engine = Engine::new(
             settings,
@@ -601,6 +629,7 @@ mod tests {
             shared,
             spoken,
             capturing,
+            watched,
             t0: Instant::now(),
         }
     }
@@ -1101,5 +1130,61 @@ mod tests {
         tx.send(EngineEvent::Shutdown).unwrap();
         engine.run(rx);
         assert!(matches!(overlay.try_iter().last(), Some(OverlayCmd::Hide)));
+    }
+
+    fn keyboard_binding(action: BindingAction, vk: u8) -> Binding {
+        Binding {
+            action,
+            device: DeviceSignature::keyboard(),
+            button: vk,
+        }
+    }
+
+    #[test]
+    fn keyboard_keys_work_like_buttons() {
+        let mut s = settings();
+        s.bindings
+            .push(keyboard_binding(BindingAction::Profile, 0x78)); // F9
+        let mut r = rig_with(s);
+        r.engine.handle(
+            EngineEvent::Input(InputEvent::ButtonDown {
+                device: DeviceSignature::keyboard(),
+                button: 0x78,
+            }),
+            r.t0,
+        );
+        let m = r.last_model().expect("the F9 key opened the profile list");
+        assert_eq!(m.title, "Profile");
+        // Another key, or the same number on a controller, does nothing.
+        r.engine.handle(
+            EngineEvent::Input(InputEvent::ButtonDown {
+                device: DeviceSignature::keyboard(),
+                button: 0x79,
+            }),
+            r.t0,
+        );
+        assert!(r.overlay_cmds().is_empty());
+    }
+
+    #[test]
+    fn only_bound_keys_are_watched_and_changes_are_published() {
+        let mut s = settings();
+        s.bindings
+            .push(keyboard_binding(BindingAction::Profile, 0x78));
+        s.bindings
+            .push(keyboard_binding(BindingAction::Calibration, 0x79));
+        let mut r = rig_with(s.clone());
+        assert_eq!(*r.watched.lock().unwrap(), [0x78, 0x79]);
+
+        s.bindings
+            .retain(|b| !(b.device.is_keyboard() && b.button == 0x79));
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s.clone())), r.t0);
+        assert_eq!(*r.watched.lock().unwrap(), [0x78]);
+
+        s.bindings.retain(|b| !b.device.is_keyboard());
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
+        assert!(r.watched.lock().unwrap().is_empty());
     }
 }
