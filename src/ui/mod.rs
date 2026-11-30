@@ -449,16 +449,20 @@ impl SettingsApp {
                     &name,
                     self.draft.calibrations.iter().map(|c| c.name.as_str()),
                 );
+                let summary = format!(
+                    "calibration profile {}, angle {}",
+                    values.calibration_profile.as_deref().unwrap_or("(none)"),
+                    values
+                        .rotation_deg
+                        .map_or_else(|| "(none)".to_string(), |d| format!("{d} deg"))
+                );
                 self.draft
                     .calibrations
                     .push(crate::core::types::Calibration {
                         name: unique.clone(),
                         values,
                     });
-                self.info(format!(
-                    "Captured '{unique}': center {:.1}, angle {:.0} deg",
-                    values.center_offset, values.rotation_deg
-                ));
+                self.info(format!("Captured '{unique}': {summary}"));
             }
             Err(e) => self.error(format!("Could not read the wheel base: {e}")),
         }

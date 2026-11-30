@@ -224,8 +224,8 @@ mod tests {
         s.calibrations.push(Calibration {
             name: "Rim".into(),
             values: CalibrationValues {
-                center_offset: 5.0,
-                rotation_deg: 540.0,
+                calibration_profile: Some("Rim".into()),
+                rotation_deg: Some(540),
             },
         });
         s.bindings.push(Binding {

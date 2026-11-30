@@ -89,17 +89,28 @@ impl SelectorKind {
 
 // --------------------------------------------------------------------------- calibration
 
-/// What a calibration changes on the wheel base: steering center and rotation angle (PLAN §4.3).
+/// Rotation angle limits in whole degrees, lock to lock (the Config Tool clamps to this range).
+pub const ROTATION_DEG_MIN: u16 = 180;
+pub const ROTATION_DEG_MAX: u16 = 2160;
+
+/// What a calibration changes on the wheel base (decision D2, revised after spike A1,
+/// `docs/sdk-findings.md`): the SDK cannot read or write the steering center as a number. The
+/// center lives in named **calibration profiles stored on the wheel base** (created once per rim
+/// with the Config Tool's wizard). So a calibration selects one of those and sets the angle.
 ///
-/// Units are placeholders until spike A1 (`docs/sdk-findings.md`) fixes them.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+/// `None` means "leave unchanged".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CalibrationValues {
-    pub center_offset: f64,
-    pub rotation_deg: f64,
+    /// Name of the on-device calibration profile (carries the steering center).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_profile: Option<String>,
+    /// Rotation angle, whole degrees lock to lock (per-profile option 3 on the device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<u16>,
 }
 
 /// A named calibration, stored by the app in `settings.calibrations`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Calibration {
     pub name: String,
     #[serde(flatten)]
@@ -125,16 +136,15 @@ impl ProfileList {
 /// Commands to the VRS worker thread (the only owner of the SDK).
 #[derive(Debug)]
 pub enum VrsCmd {
-    /// Re-read the profile list (and connection state).
+    /// Re-read the profile and calibration-profile lists (and connection state).
     Refresh,
     ApplyProfile(String),
     ApplyCalibration {
         name: String,
         values: CalibrationValues,
     },
-    /// Read the center/angle currently set on the device.
+    /// Read the active calibration profile and rotation angle currently set on the device.
     ReadCalibration(Sender<Result<CalibrationValues, String>>),
-    Recenter,
     Shutdown,
 }
 
@@ -145,6 +155,8 @@ pub enum VrsReply {
         connected: bool,
     },
     Profiles(Result<ProfileList, String>),
+    /// The calibration profiles stored on the wheel base (`current` = the active one).
+    CalibrationProfiles(Result<ProfileList, String>),
     ProfileApplied {
         name: String,
         result: Result<(), String>,
@@ -225,7 +237,8 @@ pub enum UiCommand {
     RefreshLists,
     ApplyProfileNow(String),
     ApplyCalibrationNow(String),
-    /// Read the device's current center/angle so the UI can store it as a new calibration.
+    /// Read the device's active calibration profile and angle so the UI can store them as a new
+    /// calibration.
     CaptureCalibration(Sender<Result<CalibrationValues, String>>),
     /// Pause/resume button handling and auto rules (tray menu).
     SetPaused(bool),
@@ -250,6 +263,8 @@ pub enum EngineEvent {
 pub struct SharedState {
     pub vrs_connected: bool,
     pub profiles: Option<ProfileList>,
+    /// Calibration profiles stored on the wheel base.
+    pub calibration_profiles: Option<ProfileList>,
     pub devices: Vec<DiscoveredDevice>,
     /// Name of the calibration the app applied last.
     pub active_calibration: Option<String>,

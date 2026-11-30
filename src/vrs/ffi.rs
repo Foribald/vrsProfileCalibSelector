@@ -21,13 +21,13 @@ impl WheelbaseBackend for SdkBackend {
     fn apply_profile(&mut self, _name: &str) -> Result<(), VrsError> {
         todo!("Agent A (A3)")
     }
+    fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
+        todo!("Agent A (A3)")
+    }
     fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError> {
         todo!("Agent A (A3)")
     }
     fn write_calibration(&mut self, _values: &CalibrationValues) -> Result<(), VrsError> {
-        todo!("Agent A (A3)")
-    }
-    fn recenter(&mut self) -> Result<(), VrsError> {
         todo!("Agent A (A3)")
     }
 }

@@ -689,12 +689,12 @@ mod tests {
         assert!(parse_exe_list("  ").is_empty());
     }
 
-    fn cal(name: &str, c: f64, a: f64) -> Calibration {
+    fn cal(name: &str, c: &str, a: u16) -> Calibration {
         Calibration {
             name: name.into(),
             values: CalibrationValues {
-                center_offset: c,
-                rotation_deg: a,
+                calibration_profile: Some(c.into()),
+                rotation_deg: Some(a),
             },
         }
     }
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn rename_and_remove_calibration_follow_references() {
         let mut s = Settings {
-            calibrations: vec![cal("A", 1.0, 2.0), cal("B", 3.0, 4.0)],
+            calibrations: vec![cal("A", "p1", 200), cal("B", "p2", 400)],
             calibration_list: names(&["B", "A"]),
             ..Settings::default()
         };
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn calibration_name_problems() {
         let mut s = Settings {
-            calibrations: vec![cal("A", 0.0, 0.0), cal("A", 0.0, 0.0), cal(" ", 0.0, 0.0)],
+            calibrations: vec![cal("A", "p", 300), cal("A", "p", 300), cal(" ", "p", 300)],
             ..Settings::default()
         };
         assert_eq!(calibration_name_problem(&s, 0), Some("duplicate name"));
@@ -874,7 +874,7 @@ mod tests {
     fn diff_counts_every_table() {
         let mut old = Settings {
             profile_list: names(&["A", "B"]),
-            calibrations: vec![cal("X", 1.0, 2.0), cal("Y", 1.0, 2.0)],
+            calibrations: vec![cal("X", "p", 300), cal("Y", "p", 300)],
             ..Settings::default()
         };
         old.bindings.push(Binding {
@@ -886,7 +886,7 @@ mod tests {
 
         let mut new = old.clone();
         new.profile_list = names(&["B", "A"]);
-        new.calibrations = vec![cal("X", 9.0, 2.0), cal("Z", 0.0, 0.0)];
+        new.calibrations = vec![cal("X", "p", 360), cal("Z", "p", 300)];
         new.bindings.push(Binding {
             action: BindingAction::Calibration,
             device: DeviceSignature::new(1, 2),

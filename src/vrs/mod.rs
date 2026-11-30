@@ -21,6 +21,8 @@ pub enum VrsError {
     NotConnected,
     #[error("profile '{0}' not found on the wheel base")]
     ProfileNotFound(String),
+    #[error("calibration profile '{0}' not found on the wheel base")]
+    CalibrationProfileNotFound(String),
     #[error("VRS SDK error: {0}")]
     Sdk(String),
 }
@@ -37,12 +39,15 @@ pub trait WheelbaseBackend: Send {
     /// `SetCurrentProfile` (retry once after 200 ms) + `UpdateSettingsSync`.
     /// Applying the already-active profile is a no-op.
     fn apply_profile(&mut self, name: &str) -> Result<(), VrsError>;
-    /// The steering center and rotation angle currently set on the device.
+    /// The calibration profiles stored on the wheel base (`current` = the active one). They carry
+    /// the steering center; they are created with the Config Tool's wizard (decision D2).
+    fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError>;
+    /// The active calibration profile name and the current profile's rotation angle (both `Some`).
     fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError>;
-    /// Write center + angle, then `UpdateSettingsSync`.
+    /// Select the named calibration profile (if `Some`), set the rotation angle (if `Some`), then
+    /// `UpdateSettingsSync`. The angle is written without saving, so it stays transient: a later
+    /// profile switch restores that profile's own angle. Validates before writing anything.
     fn write_calibration(&mut self, values: &CalibrationValues) -> Result<(), VrsError>;
-    /// "Set center here" (fallback when center can't be written directly, PLAN §4.3).
-    fn recenter(&mut self) -> Result<(), VrsError>;
 }
 
 /// Start the VRS worker thread. The backend is **created inside the thread** by `make_backend`,

@@ -15,9 +15,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::types::{Calibration, DeviceSignature};
+use super::types::{Calibration, DeviceSignature, ROTATION_DEG_MAX, ROTATION_DEG_MIN};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// WinMM exposes at most 32 buttons per joystick.
 pub const MAX_BUTTON: u8 = 32;
@@ -258,6 +258,24 @@ fn migrate(doc: &mut Value) -> Result<(), SettingsError> {
         });
     }
     // v0 -> v1: the field itself was introduced; the layout is otherwise identical.
+    // v1 -> v2: calibrations lost `center_offset` (the SDK cannot set a numeric center, see
+    // docs/sdk-findings.md) and gained `calibration_profile`; `rotation_deg` became whole degrees.
+    if version < 2
+        && let Some(cals) = obj.get_mut("calibrations").and_then(Value::as_array_mut)
+    {
+        for cal in cals.iter_mut().filter_map(Value::as_object_mut) {
+            cal.remove("center_offset");
+            let deg = cal.get("rotation_deg").and_then(Value::as_f64).map(|d| {
+                d.round()
+                    .clamp(f64::from(ROTATION_DEG_MIN), f64::from(ROTATION_DEG_MAX))
+                    as u64
+            });
+            match deg {
+                Some(d) => cal.insert("rotation_deg".into(), d.into()),
+                None => cal.remove("rotation_deg"),
+            };
+        }
+    }
     obj.insert("schema_version".into(), CURRENT_SCHEMA_VERSION.into());
     Ok(())
 }
@@ -266,6 +284,8 @@ impl Settings {
     /// Parse a settings document: migrate, deserialize, re-add missing built-in games.
     /// Does not run [`Settings::validate`].
     pub fn parse(json: &str) -> Result<Settings, SettingsError> {
+        // Editors such as Notepad may prepend a UTF-8 byte order mark.
+        let json = json.strip_prefix('\u{feff}').unwrap_or(json);
         let mut doc: Value = serde_json::from_str(json)?;
         migrate(&mut doc)?;
         let mut settings: Settings = serde_json::from_value(doc)?;
@@ -352,6 +372,24 @@ impl Settings {
                 problems.push("a calibration has an empty name".into());
             } else if !seen.insert(c.name.as_str()) {
                 problems.push(format!("duplicate calibration name '{}'", c.name));
+            }
+            if let Some(deg) = c.values.rotation_deg
+                && !(ROTATION_DEG_MIN..=ROTATION_DEG_MAX).contains(&deg)
+            {
+                problems.push(format!(
+                    "calibration '{}': rotation_deg must be {ROTATION_DEG_MIN}..={ROTATION_DEG_MAX} (got {deg})",
+                    c.name
+                ));
+            }
+            if c.values
+                .calibration_profile
+                .as_deref()
+                .is_some_and(|p| p.trim().is_empty())
+            {
+                problems.push(format!(
+                    "calibration '{}' has an empty calibration_profile",
+                    c.name
+                ));
             }
         }
 
@@ -447,7 +485,7 @@ mod tests {
 
     /// The example document from docs/PLAN.md §3.8.
     const PLAN_EXAMPLE: &str = r#"{
-      "schema_version": 1,
+      "schema_version": 2,
       "general": { "autostart": true, "selection_timeout_ms": 5000, "speak": false,
                    "config_tool_exe": null, "calibration_overrides_profile_angle": true },
       "overlay": { "monitor": 0, "anchor": "top_left", "offset": [40, 40],
@@ -465,8 +503,8 @@ mod tests {
                         "rules": [ { "enabled": true, "game_id": "iracing", "profile": "iRacing GT3" } ] },
       "auto_calibration": { "enabled": true,
                             "rules": [ { "enabled": true, "wheel": { "vid": "1FC9", "pid": "8253" }, "calibration": "F28 rim" } ] },
-      "calibrations": [ { "name": "F28 rim",     "center_offset": 1234, "rotation_deg": 540 },
-                        { "name": "Formula rim", "center_offset": -87,  "rotation_deg": 360 } ]
+      "calibrations": [ { "name": "F28 rim",     "calibration_profile": "F28 rim",     "rotation_deg": 540 },
+                        { "name": "Formula rim", "calibration_profile": "Formula rim", "rotation_deg": 360 } ]
     }"#;
 
     fn sample() -> Settings {
@@ -477,8 +515,8 @@ mod tests {
         s.calibrations.push(Calibration {
             name: "Rim".into(),
             values: super::super::types::CalibrationValues {
-                center_offset: 12.5,
-                rotation_deg: 540.0,
+                calibration_profile: Some("Rim A".into()),
+                rotation_deg: Some(540),
             },
         });
         s.bindings.push(Binding {
@@ -507,7 +545,11 @@ mod tests {
         s.validate().unwrap();
         assert_eq!(s.bindings.len(), 2);
         assert_eq!(s.bindings[0].device.vid_u16(), Some(0x1FC9));
-        assert_eq!(s.calibrations[1].values.center_offset, -87.0);
+        assert_eq!(
+            s.calibrations[1].values.calibration_profile.as_deref(),
+            Some("Formula rim")
+        );
+        assert_eq!(s.calibrations[1].values.rotation_deg, Some(360));
         assert!(s.auto_calibration.enabled);
     }
 
@@ -525,6 +567,47 @@ mod tests {
         let s = Settings::parse(r#"{"profile_list":["X"]}"#).unwrap();
         assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(s.profile_list, vec!["X".to_string()]);
+    }
+
+    #[test]
+    fn v1_calibrations_are_migrated_to_v2() {
+        let v1 = r#"{ "schema_version": 1, "calibrations": [
+            { "name": "A", "center_offset": 1234.5, "rotation_deg": 540.0 },
+            { "name": "B", "center_offset": 0.0,    "rotation_deg": 99999.4 },
+            { "name": "C", "center_offset": 7.0 } ] }"#;
+        let s = Settings::parse(v1).unwrap();
+        assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
+        let deg: Vec<_> = s
+            .calibrations
+            .iter()
+            .map(|c| c.values.rotation_deg)
+            .collect();
+        assert_eq!(deg, vec![Some(540), Some(ROTATION_DEG_MAX), None]);
+        assert!(
+            s.calibrations
+                .iter()
+                .all(|c| c.values.calibration_profile.is_none())
+        );
+        s.validate().unwrap();
+        // The migrated document is stable.
+        assert_eq!(Settings::parse(&s.to_json()).unwrap(), s);
+    }
+
+    #[test]
+    fn utf8_bom_is_accepted() {
+        let s = Settings::parse("\u{feff}{\"profile_list\":[\"X\"]}").unwrap();
+        assert_eq!(s.profile_list, vec!["X".to_string()]);
+    }
+
+    #[test]
+    fn validate_checks_calibration_values() {
+        let mut s = sample();
+        s.calibrations[0].values.rotation_deg = Some(50);
+        s.calibrations[0].values.calibration_profile = Some("  ".into());
+        let SettingsError::Invalid(p) = s.validate().unwrap_err() else {
+            panic!("expected Invalid")
+        };
+        assert_eq!(p.len(), 2, "{p:?}");
     }
 
     #[test]

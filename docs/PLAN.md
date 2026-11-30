@@ -105,7 +105,8 @@ Open --list becomes empty / device lost--> cancel ; -> Idle
 
 ### 3.5 Auto calibration (per detected wheel)
 
-- A calibration is a named **steering center + rotation angle** for one rim (decided). The app
+- A calibration is a named **on-device calibration profile (steering center) + rotation angle**
+  for one rim (decision D2, revised, see §4.3). The app
   stores calibrations itself, in `settings.calibrations` (see §4.3).
 - Rule table: `{ enabled, wheel: DeviceSignature, calibration_name }`. The master switch is
   "Auto calibration: on/off".
@@ -172,13 +173,12 @@ rims swaps the controller.
                     "rules": [ { "enabled": true, "game_id": "iracing", "profile": "iRacing GT3" } ] },
   "auto_calibration": { "enabled": true,
                         "rules": [ { "enabled": true, "wheel": { "vid": "1FC9", "pid": "8253" }, "calibration": "F28 rim" } ] },
-  "calibrations": [ { "name": "F28 rim",     "center_offset": 1234, "rotation_deg": 540 },
-                    { "name": "Formula rim", "center_offset": -87,  "rotation_deg": 360 } ]
+  "calibrations": [ { "name": "F28 rim",     "calibration_profile": "F28 rim",     "rotation_deg": 540 },
+                    { "name": "Formula rim", "calibration_profile": "Formula rim", "rotation_deg": 360 } ]
 }
 ```
 
-The `center_offset` units and field types are placeholders. Spike A1 fixes them to whatever the
-SDK uses (raw encoder counts, degrees, …).
+`calibration_profile` is the name of a calibration profile stored on the wheel base; `rotation_deg` is whole degrees lock to lock (180..=2160). Either may be omitted, meaning "leave unchanged". The schema is version 2 (version 1 files are migrated).
 
 ---
 
@@ -204,8 +204,8 @@ mocks (`--mock` CLI flag).
 ### 4.2 VRS backend (Rust ↔ SDK)
 
 `trait WheelbaseBackend { connect() /* finds "Wheel Base" */, list_profiles(), apply_profile(name),
-read_calibration() -> CalibrationValues, write_calibration(&CalibrationValues), recenter() /* if
-available */ }`
+list_calibration_profiles(), read_calibration() -> CalibrationValues,
+write_calibration(&CalibrationValues) }`
 
 - **Preferred: direct FFI.** Load the native `direct_force_sdk_csharp.dll` with `libloading`.
   Call the same exported functions the managed wrapper P/Invokes (SWIG exports, e.g.
@@ -218,25 +218,28 @@ available */ }`
   replicate. Needs the .NET 8 runtime (present) and SDK (to build).
 - Task A1 decides between the two. Everything else codes against the trait.
 
-### 4.3 Calibration = steering center + rotation angle per rim (decided)
+### 4.3 Calibration = on-device calibration profile + rotation angle (decided, revised)
 
-- The app owns the calibrations. Each is a named snapshot `{ name, center_offset, rotation_deg }`
-  in `settings.calibrations`. The device only ever holds the values currently applied.
-- **Capture:** in the Calibrations tab, the user holds the rim straight and clicks "Capture
-  current as…". The app reads the current center and angle from the SDK. Every field can also be
-  edited by hand.
-- **Apply:** `LoadSettingsSync` → write center and angle → `UpdateSettingsSync`, through the
-  VRS worker.
-- **Angle per profile:** in the Config Tool, rotation angle is usually a *profile* setting. If
-  spike A1 confirms this, a profile switch would overwrite the rim's angle. So when
-  `calibration_overrides_profile_angle` is on (the default), the engine re-applies the active
-  calibration's angle right after every profile change. Center is expected to be device-level and
-  isn't affected. A1 verifies both assumptions.
-- The "active calibration" is the last one the app applied, persisted in a small state file next
-  to the settings, so the overlay can mark it with `•`.
-- Fallback, if the SDK can't set the center directly but has a "set center here" command (like
-  the Config Tool's center button): store only the angle. The center step becomes "Recenter now",
-  shown in the overlay as "hold the wheel straight" for 2 s before the command runs.
+Spike A1 (`docs/sdk-findings.md`) showed that the SDK cannot read or write the steering center as
+a number. The center lives in named **calibration profiles stored on the wheel base**; new ones
+can only be created by the Config Tool's guided wizard (turn the base to both end stops). The
+rotation angle, in contrast, is a per-profile option that can be set freely. So:
+
+- A calibration is `{ name, calibration_profile?, rotation_deg? }` stored by the app in
+  `settings.calibrations`. `None` means "leave unchanged".
+- **Prerequisite:** the user creates one calibration profile per rim once, in the Config Tool. The
+  app lists them (`WheelbaseBackend::list_calibration_profiles`) in the Calibrations tab.
+- **Capture:** "Capture current as…" reads the active calibration profile and the current angle.
+- **Apply:** select the calibration profile (`SetCurrentCalibrationProfile`), set the angle with
+  `SetOption(dev, profile, 3, "<deg>")`, then `UpdateSettingsSync`. The angle is **not** saved to
+  the device (no `SaveSettingsSync`), so it stays transient.
+- **Angle per profile:** switching a profile restores that profile's own angle (confirmed by the
+  SDK analysis). With `calibration_overrides_profile_angle` on (default) the engine re-applies the
+  active calibration's angle right after every profile change. The calibration profile (center) is
+  device-level and is not affected by profile switches.
+- The "active calibration" is the last one the app applied, persisted in `state.json`, so the
+  overlay can mark it with `•`.
+- Out of scope: running the calibration wizard from the app. There is no recenter command.
 
 ### 4.4 Crates (pin exact versions in Phase 0)
 
@@ -303,6 +306,12 @@ list below:
 
 ### Phase 1: parallel agents
 
+**Status (2026-11-30):** B, C, D, E and A1/A2 are done and merged into `main` (209 tests pass).
+A3-A5 (the real SDK calls, the worker thread, the VRS CLI) are the remaining Phase 1 work. After
+spike A1 the calibration design changed (§4.3, D2), and the Lead updated `core/types.rs`, the
+settings schema (now version 2, with a v1 migration), the mock, the backend trait and the UI
+Calibrations tab to match. Also fixed: `Settings::parse` now accepts a UTF-8 BOM.
+
 **Agent A: VRS SDK backend** *(critical path, needs the Config Tool exe; final test on the rig)*
 - A1 **Spike (do first, report back before coding the rest):** extract the SDK with a quick
   port of the bundle extractor. Dump the `DirectForceSdk` public API and its `DllImport`
@@ -313,13 +322,13 @@ list below:
   findings to `docs/sdk-findings.md`. Choose §4.2 FFI or sidecar, and confirm or adjust §4.3.
 - A2 `bundle.rs`: extractor, stamp file, tests on a synthetic bundle built in the test.
 - A3 `ffi.rs` (or sidecar): Initialize with retry, find the wheel base, profiles, apply with the
-  200 ms retry, read and write center/angle, recenter.
+  200 ms retry, list and select calibration profiles, read and write the rotation angle.
 - A4 VRS worker thread wrapper. Reconnect when a device disappears. Cache the lists and refresh on
   request.
 - A5 CLI parity with the reference: `--list`, `--select <name>`, `--read-calibration`,
   `--apply-calibration <center> <angle>`.
 - DoD: unit tests for the bundle parser. Manual checklist on the rig: list, switch profile while
-  VRS ONE is open, capture and apply center/angle, check that the angle survives a profile switch
+  VRS ONE is open, capture and apply calibration profile + angle, check that the angle survives a profile switch
   (with the override on), unplug and replug.
 
 **Agent B: Input & device discovery**
@@ -414,7 +423,7 @@ Only A's final step and P3 need real hardware.
 
 | Risk | Mitigation |
 |---|---|
-| The SDK can't set center/angle directly | Spike A1 first. Fallback to the "recenter now" command (§4.3) |
+| Calibration profiles must be created in the Config Tool (the app cannot run the wizard) | Documented prerequisite (§4.3); the UI says so next to the dropdown |
 | A profile switch overwrites the rim's angle | Re-apply the calibration angle after each profile change (setting, on by default) |
 | The SWIG native API is hard to call from Rust | C# sidecar fallback (§4.2) |
 | The overlay is hidden by exclusive fullscreen | Document borderless requirement, TTS fallback |
@@ -427,6 +436,8 @@ Only A's final step and P3 need real hardware.
 ## 7. Decisions (2026-11-30)
 
 - **D1** The first button press highlights the **currently active** entry.
-- **D2** Calibration = **steering center + rotation angle per rim**, stored by the app (§4.3).
+- **D2** Calibration = **steering center + rotation angle per rim**. Revised 2026-11-30 after spike
+  A1: the center cannot be set numerically, so a calibration is an **on-device calibration profile
+  + rotation angle** (§4.3). Chosen by the user over "angle only" and "run the wizard in-app".
 - **D3** No revert when a game exits.
 - **D4** Wheel base only. Pedals are out of scope.

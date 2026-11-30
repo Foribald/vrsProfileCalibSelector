@@ -5,7 +5,7 @@ use eframe::egui::{RichText, Ui};
 
 use super::{error_label, good_color, page_header, warn_label};
 use crate::{
-    core::types::{Calibration, CalibrationValues, UiCommand},
+    core::types::{Calibration, CalibrationValues, ROTATION_DEG_MAX, ROTATION_DEG_MIN, UiCommand},
     ui::{SettingsApp, logic},
 };
 
@@ -150,7 +150,7 @@ impl SettingsApp {
         page_header(
             ui,
             "Calibrations",
-            "A calibration is a steering center plus a rotation angle for one rim. Capture the \
+            "A calibration selects one of the calibration profiles stored on the wheel base (it holds the steering center of a rim) and sets a rotation angle. Create or recalibrate those profiles in the DirectForce Config Tool. Capture the \
              current wheel base values while holding the rim straight, edit them, and tick the \
              ones the calibration button should cycle through.",
         );
@@ -170,7 +170,9 @@ impl SettingsApp {
                     name_ok && !waiting && self.shared.vrs_connected,
                     egui::Button::new("Capture current as..."),
                 )
-                .on_hover_text("Reads the center and angle now set on the wheel base")
+                .on_hover_text(
+                    "Reads the active calibration profile and angle now set on the wheel base",
+                )
                 .clicked()
             {
                 let name = self.new_calibration_name.trim().to_string();
@@ -188,8 +190,8 @@ impl SettingsApp {
                 self.draft.calibrations.push(Calibration {
                     name: unique,
                     values: CalibrationValues {
-                        center_offset: 0.0,
-                        rotation_deg: 540.0,
+                        calibration_profile: None,
+                        rotation_deg: Some(540),
                     },
                 });
                 self.new_calibration_name.clear();
@@ -209,6 +211,12 @@ impl SettingsApp {
         let len = self.draft.calibration_list.len();
         let active = self.shared.active_calibration.clone();
         let connected = self.shared.vrs_connected;
+        let device_profiles: Vec<String> = self
+            .shared
+            .calibration_profiles
+            .as_ref()
+            .map(|p| p.names.clone())
+            .unwrap_or_default();
 
         let mut op: Option<ListOp> = None;
         let mut rename: Option<(String, String)> = None;
@@ -223,7 +231,7 @@ impl SettingsApp {
             .num_columns(7)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                for h in ["Use", "Order", "Name", "Center", "Angle", "", ""] {
+                for h in ["Use", "Order", "Name", "Calibration profile", "Angle", "", ""] {
                     ui.strong(h);
                 }
                 ui.end_row();
@@ -278,22 +286,17 @@ impl SettingsApp {
                         logic::calibration_name_problem(&self.draft, ci)
                     };
                     let values = &mut self.draft.calibrations[ci].values;
-                    ui.add(
-                        egui::DragValue::new(&mut values.center_offset)
-                            .speed(1.0)
-                            .max_decimals(2),
+                    calibration_profile_combo(
+                        ui,
+                        ("cal_profile", ci),
+                        &mut values.calibration_profile,
+                        &device_profiles,
                     );
-                    ui.add(
-                        egui::DragValue::new(&mut values.rotation_deg)
-                            .range(0.0..=3600.0)
-                            .speed(1.0)
-                            .max_decimals(1)
-                            .suffix(" deg"),
-                    );
+                    rotation_editor(ui, &mut values.rotation_deg);
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(connected, egui::Button::new("Apply now").small())
-                            .on_hover_text("Write this center and angle to the wheel base")
+                            .on_hover_text("Select this calibration profile and set the angle on the wheel base")
                             .clicked()
                         {
                             apply = Some(row.name.clone());
@@ -366,6 +369,62 @@ fn calibration_rows(list: &[String], names: &[String]) -> Vec<CalRow> {
         }
     }
     rows
+}
+
+/// Dropdown of the calibration profiles stored on the wheel base. `None` = leave unchanged.
+/// A stored name that the device does not have is kept and shown with a warning.
+fn calibration_profile_combo(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut Option<String>,
+    on_device: &[String],
+) {
+    let missing = |name: &str| !on_device.is_empty() && !on_device.iter().any(|n| n == name);
+    let shown = match value {
+        None => "(unchanged)".to_string(),
+        Some(n) if missing(n) => format!("\u{26A0} {n}"),
+        Some(n) => n.clone(),
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, "(unchanged)");
+            for n in on_device {
+                ui.selectable_value(value, Some(n.clone()), n);
+            }
+            if let Some(n) = value.clone()
+                && missing(&n)
+            {
+                ui.selectable_value(
+                    value,
+                    Some(n.clone()),
+                    format!("\u{26A0} {n} (not on device)"),
+                );
+            }
+        });
+}
+
+/// Optional whole-degree rotation angle: a tick to set it, then the value.
+fn rotation_editor(ui: &mut egui::Ui, value: &mut Option<u16>) {
+    ui.horizontal(|ui| {
+        let mut on = value.is_some();
+        if ui
+            .checkbox(&mut on, "")
+            .on_hover_text("Set the rotation angle (unticked = leave unchanged)")
+            .changed()
+        {
+            *value = on.then_some(540);
+        }
+        if let Some(deg) = value {
+            ui.add(
+                egui::DragValue::new(deg)
+                    .range(ROTATION_DEG_MIN..=ROTATION_DEG_MAX)
+                    .speed(5.0)
+                    .suffix(" deg"),
+            );
+        }
+    });
 }
 
 #[cfg(test)]
