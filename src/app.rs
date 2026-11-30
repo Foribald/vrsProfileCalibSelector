@@ -1,16 +1,47 @@
 //! Application wiring. **Owner: Lead.**
 //!
-//! Phase 0: load settings and dispatch one-shot CLI flags. Phase 2 starts the threads from
-//! PLAN §4.1 (engine, input, vrs, overlay, detect) and runs the UI on the main thread.
+//! Starts the threads from PLAN §4.1 and runs the UI on the main thread:
+//!
+//! ```text
+//! main ─ UI + tray ──────────────┐
+//! input  (WinMM buttons)  ───────┤
+//! detect (games, wheels)  ───────┤                        ┌─> overlay (Win32 window)
+//! vrs-bridge (worker replies) ───┼─> engine ─────────────┤
+//! ticker (100 ms)         ───────┤                        └─> vrs-worker (SDK owner)
+//! discovery (device list for the UI, every 5 s)
+//! ```
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use crossbeam_channel::{Sender, unbounded};
 
 use crate::{
     auto,
     cli::Cli,
-    core::{paths, settings::Settings},
-    input, overlay, ui, vrs,
+    core::{
+        engine::{Engine, Hooks},
+        paths,
+        settings::{OverlaySettings, RuntimeState, Settings},
+        types::{
+            EngineEvent, OverlayCmd, OverlayModel, OverlayStatus, SharedState, VrsCmd, VrsReply,
+        },
+    },
+    input, overlay, platform, ui, vrs,
+    vrs::{WheelbaseBackend, lazy::LazyBackend, mock::MockBackend},
 };
+
+const TICK: Duration = Duration::from_millis(100);
+const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
+/// How long shutdown waits for each thread before giving up on it.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn settings_path(cli: &Cli) -> PathBuf {
     cli.settings_file
@@ -41,9 +72,186 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    tracing::info!(
-        mock = cli.mock,
-        "app wiring (engine, threads, UI) lands in Phase 2; nothing to run yet"
+    run_app(cli, path, settings)
+}
+
+fn run_app(cli: &Cli, settings_path: PathBuf, settings: Settings) -> anyhow::Result<()> {
+    // A second launch asks the running instance to show its window, then exits.
+    let Some(instance) = platform::single_instance::acquire()? else {
+        tracing::info!("already running; asked it to show its settings window");
+        return Ok(());
+    };
+    instance.on_show_request(ui::request_open_settings);
+
+    let runtime = RuntimeState::load(&paths::state_path());
+    let settings_arc = Arc::new(RwLock::new(settings.clone()));
+    let shared = Arc::new(RwLock::new(SharedState {
+        active_calibration: runtime.active_calibration.clone(),
+        ..SharedState::default()
+    }));
+
+    let (events_tx, events_rx) = unbounded::<EngineEvent>();
+    let (vrs_tx, vrs_rx) = unbounded::<VrsCmd>();
+    let (reply_tx, reply_rx) = unbounded::<VrsReply>();
+
+    // Hardware-facing threads.
+    let (overlay_tx, overlay_join) = overlay::spawn_overlay(settings.overlay.clone());
+    let vrs_join = vrs::spawn_worker(
+        make_backend(cli.mock, settings_arc.clone()),
+        vrs_rx,
+        reply_tx,
     );
-    Ok(())
+    let input_join = input::spawn_input_thread(events_tx.clone());
+    let detect_join = auto::spawn_detect_thread(events_tx.clone(), settings_arc.clone());
+
+    // Small helpers: worker replies into the engine channel, the 100 ms tick, device discovery.
+    let bridge_join = spawn_named("vrs-bridge", {
+        let events = events_tx.clone();
+        move || {
+            for reply in reply_rx {
+                if events.send(EngineEvent::Vrs(reply)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticker_join = spawn_named("ticker", {
+        let events = events_tx.clone();
+        let stop = stop.clone();
+        move || {
+            while !stop.load(Ordering::SeqCst) {
+                thread::sleep(TICK);
+                if events.send(EngineEvent::Tick).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let discovery_join = spawn_named("discovery", {
+        let shared = shared.clone();
+        let stop = stop.clone();
+        move || {
+            while !stop.load(Ordering::SeqCst) {
+                let devices = input::discover_devices();
+                shared.write().unwrap_or_else(|p| p.into_inner()).devices = devices;
+                // Sleep in small steps so shutdown is quick.
+                for _ in 0..(DISCOVERY_INTERVAL.as_millis() / 100) {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    });
+
+    let engine_join = spawn_named("engine", {
+        let engine = Engine::new(
+            settings,
+            shared.clone(),
+            vrs_tx.clone(),
+            overlay_tx.clone(),
+            runtime.active_calibration,
+            Hooks::production(),
+        );
+        move || engine.run(events_rx)
+    });
+
+    // The UI owns the main thread until the user picks Exit.
+    let mut ui_ctx = ui::UiContext::new(settings_arc, shared, events_tx.clone(), settings_path);
+    ui_ctx.start_hidden = cli.minimized;
+    ui_ctx.overlay_preview = Some(overlay_preview(overlay_tx.clone()));
+    let ui_result = ui::run(ui_ctx);
+
+    // Shutdown: ask everything to stop, then wait a little for each thread.
+    tracing::info!("shutting down");
+    stop.store(true, Ordering::SeqCst);
+    let _ = events_tx.send(EngineEvent::Shutdown);
+    let _ = vrs_tx.send(VrsCmd::Shutdown);
+    let _ = overlay_tx.send(OverlayCmd::Shutdown);
+    input::stop_input_thread();
+    drop(events_tx);
+    for (name, handle) in [
+        ("engine", engine_join),
+        ("vrs-worker", vrs_join),
+        ("overlay", overlay_join),
+        ("input", input_join),
+        ("vrs-bridge", bridge_join),
+        ("ticker", ticker_join),
+        ("discovery", discovery_join),
+    ] {
+        join_with_timeout(name, handle, JOIN_TIMEOUT);
+    }
+    // The detect thread only notices a closed channel when it has something to send, so it is
+    // left to die with the process.
+    drop(detect_join);
+    drop(instance);
+    ui_result
+}
+
+/// The backend the VRS worker owns: the mock, or the real SDK created on demand (so a missing
+/// Config Tool is retried every 10 s instead of being fatal).
+fn make_backend(
+    mock: bool,
+    settings: Arc<RwLock<Settings>>,
+) -> impl FnOnce() -> Box<dyn WheelbaseBackend> + Send + 'static {
+    move || -> Box<dyn WheelbaseBackend> {
+        if mock {
+            tracing::info!("using the mock wheel base (--mock)");
+            return Box::new(MockBackend::default());
+        }
+        Box::new(LazyBackend::new(Box::new(move || {
+            let configured = settings
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .general
+                .config_tool_exe
+                .clone();
+            let exe = vrs::commands::resolve_config_tool(configured.as_deref());
+            vrs::commands::real_backend_from(&exe)
+                .map(|b| Box::new(b) as Box<dyn WheelbaseBackend>)
+                .map_err(|e| format!("{e:#}"))
+        })))
+    }
+}
+
+/// The Overlay tab's "Preview" button: show a sample list with the edited settings for 3 s.
+fn overlay_preview(overlay: Sender<OverlayCmd>) -> ui::OverlayPreviewFn {
+    Arc::new(move |settings: OverlaySettings| {
+        let _ = overlay.send(OverlayCmd::Reconfigure(settings));
+        let _ = overlay.send(OverlayCmd::Show(OverlayModel {
+            title: "Preview".into(),
+            items: vec!["GT3 Sprint".into(), "Formula".into(), "Hypercar".into()],
+            highlight: 1,
+            active: Some(0),
+            countdown_s: Some(5),
+            status: OverlayStatus::None,
+        }));
+        let overlay = overlay.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            let _ = overlay.send(OverlayCmd::Hide);
+        });
+    })
+}
+
+fn spawn_named(name: &str, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .unwrap_or_else(|e| panic!("spawning thread {name}: {e}"))
+}
+
+/// Join `handle`, but give up (and say so) if it does not finish in time.
+fn join_with_timeout(name: &str, handle: JoinHandle<()>, timeout: Duration) {
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+    thread::spawn(move || {
+        let _ = done_tx.send(handle.join().is_ok());
+    });
+    match done_rx.recv_timeout(timeout) {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!("thread {name} panicked"),
+        Err(_) => tracing::warn!("thread {name} did not stop within {timeout:?}"),
+    }
 }

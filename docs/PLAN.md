@@ -314,11 +314,25 @@ updated `core/types.rs`, the settings schema (version 2, with a v1 migration), t
 backend trait and the UI Calibrations tab. `Settings::parse` now accepts a UTF-8 BOM.
 
 ### Phase 2: Integration (Lead)
-- `core/engine.rs` + `app.rs`: wire the threads and channels. Feed the selectors from the input
-  thread, and the rules from the detect thread. Auto actions and selector Apply both go through
-  one `apply` path. Settings hot-reload rebuilds the bindings and rules.
-- Error surfacing: overlay status line, tray tooltip, log.
-- Merge order: A-mock-compatible → B → C → E → D (the UI last, because it reads everything).
+
+**Status: DONE 2026-11-30** (291 tests, clippy clean). What was built:
+- `core/engine.rs`: one event loop for button presses, selector timeouts, auto rules, VRS replies,
+  UI commands and settings changes. One apply path for selectors, auto rules and the window.
+  Replies from the worker are matched to commands in order, so the silent angle re-apply after a
+  profile change never shows an overlay. Presses are ignored while paused and while the settings
+  window is waiting for a button. Entries missing on the device are skipped. Every hardware
+  boundary is injected, so it has 25 unit tests.
+- `app.rs`: starts the threads (input, detect, vrs worker, overlay, ticker, device discovery, a
+  bridge for worker replies, the engine), runs the UI on the main thread and shuts everything down
+  with a 2 s join timeout per thread. Single instance (a second launch shows the window of the
+  first). `--mock` uses the fake wheel base.
+- `vrs/lazy.rs`: creates the real backend on demand, so a missing Config Tool is retried every 10 s
+  (and the path in the settings is re-read on each try) instead of being fatal.
+- `--minimized` flag; the autostart entry uses it, so logon starts in the tray.
+- Agent B's `signature::matches` now backs the auto-calibration rules; `--detect-demo` uses real
+  wheel presence; panics are written to the log (the GUI build has no console).
+- Not done: re-applying the angle after a plain list refresh (rig item 3 in
+  `docs/sdk-findings.md` decides whether that is needed).
 
 ### Phase 3: Review & hardware QA
 - **Review agent**: run `/code-review` on the merged branch. Check thread shutdown, channel

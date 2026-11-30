@@ -17,6 +17,10 @@ pub struct Cli {
     #[arg(long)]
     pub console: bool,
 
+    /// Start in the tray without showing the settings window (used by "Start with Windows").
+    #[arg(long)]
+    pub minimized: bool,
+
     /// Use this settings file instead of %APPDATA%\VrsProfileCalibSelector\settings.json.
     #[arg(long, value_name = "PATH")]
     pub settings_file: Option<PathBuf>,

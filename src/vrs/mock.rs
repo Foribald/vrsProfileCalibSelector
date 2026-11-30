@@ -49,6 +49,7 @@ impl Default for MockBackend {
 }
 
 impl MockBackend {
+    #[cfg(test)]
     pub fn disconnect(&mut self) {
         self.connected = false;
     }

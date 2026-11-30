@@ -12,6 +12,7 @@ use crate::core::{
 // ------------------------------------------------------------------------------ list helpers
 
 /// Move `v[from]` to position `to` (clamped). No-op for an out-of-range `from`.
+#[cfg(test)]
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from >= v.len() {
         return;
@@ -304,6 +305,7 @@ pub fn validation_problems(settings: &Settings) -> Vec<String> {
 /// Soft warnings (the settings are usable, but something probably is not what the user wants).
 /// `device_profiles` is `None` while the wheel base has not reported profiles; then profile
 /// names cannot be checked.
+#[cfg(test)]
 pub fn soft_warnings(settings: &Settings, device_profiles: Option<&[String]>) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(profiles) = device_profiles {
@@ -433,6 +435,7 @@ impl SettingsDiff {
             && self.sections.iter().all(|s| !s.changed())
     }
 
+    #[cfg(test)]
     pub fn section(&self, label: &str) -> Option<&SectionDiff> {
         self.sections.iter().find(|s| s.label == label)
     }

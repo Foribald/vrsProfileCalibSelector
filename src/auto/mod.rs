@@ -132,42 +132,23 @@ pub fn spawn_detect_thread(
         .expect("spawn detect thread")
 }
 
-/// Demo: wheel presence stays off until `input::connected_signatures` is implemented (Agent B).
-/// TODO(integration): switch to `Some(Box::new(crate::input::connected_signatures))` and
-/// `crate::input::signature::find`.
-const DEMO_WHEEL_PRESENCE: bool = false;
-
-fn demo_find<'a>(
-    _wanted: &DeviceSignature,
-    _connected: &'a [DeviceSignature],
-) -> Option<(&'a DeviceSignature, bool)> {
-    None
-}
-
 /// Handles `--detect-demo`: print detection events until Ctrl+C.
 pub fn handle_cli(cli: &crate::cli::Cli) -> anyhow::Result<bool> {
     if !cli.detect_demo {
         return Ok(false);
     }
     let settings = Settings::default();
-    let presence: Option<PresenceSource> = if DEMO_WHEEL_PRESENCE {
-        Some(Box::new(crate::input::connected_signatures))
-    } else {
-        None
-    };
+    let presence: Option<PresenceSource> = Some(Box::new(crate::input::connected_signatures));
     let mut detector = Detector::new(
         Box::new(games::running_process_names),
         games::real_extra_signal,
         presence,
-        demo_find,
+        crate::input::signature::find,
         true,
     );
     println!("detect-demo: default settings, polling every 2 s, events after 2 consecutive polls.");
     for g in &settings.auto_profile.games {
         println!("  game {:<10} {}", g.id, g.exe_names.join(", "));
-    }
-    if !DEMO_WHEEL_PRESENCE {
-        println!("  wheel presence: off (needs input::connected_signatures)");
     }
     println!("Ctrl+C to quit.");
     let start = Instant::now();

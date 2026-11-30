@@ -6,6 +6,7 @@ pub mod winmm;
 
 use std::{
     io::{self, Write},
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -37,7 +38,32 @@ pub fn stop_input_thread() {
 /// Buttons already held when the call starts are ignored (they are the baseline). Returns `None`
 /// on timeout. Call it from a worker thread, not the UI thread.
 pub fn capture_next_button(timeout: Duration) -> Option<(DeviceSignature, u8)> {
+    let _active = CaptureGuard::begin();
     winmm::capture_with(winmm::Win32Joy, timeout, winmm::POLL_INTERVAL)
+}
+
+/// Number of [`capture_next_button`] calls in progress.
+static CAPTURES_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+struct CaptureGuard;
+
+impl CaptureGuard {
+    fn begin() -> Self {
+        CAPTURES_ACTIVE.fetch_add(1, Ordering::SeqCst);
+        CaptureGuard
+    }
+}
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        CAPTURES_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// True while the settings window is waiting for a button ("Press to bind" / "Identify"). The
+/// engine ignores button presses meanwhile, so binding a button does not open the overlay.
+pub fn capture_active() -> bool {
+    CAPTURES_ACTIVE.load(Ordering::SeqCst) > 0
 }
 
 /// All devices from every discovery source, merged and de-duplicated (B2).

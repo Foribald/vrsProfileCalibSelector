@@ -27,18 +27,10 @@ pub struct RuleState {
 /// `(wanted, candidate)`: does the connected `candidate` satisfy the stored `wanted` signature?
 pub type WheelMatcher<'a> = &'a dyn Fn(&DeviceSignature, &DeviceSignature) -> bool;
 
-/// Local stand-in for `crate::input::signature::matches` (Agent B, B3): VID/PID equal
-/// (case-insensitive) and, if both sides have a serial, the serials equal.
-///
-/// TODO(integration): replace the body with `crate::input::signature::matches(wanted, candidate)`
-/// once Agent B's implementation lands. This is the only place that has to change.
+/// Does the connected `candidate` satisfy the rule's `wanted` wheel? Same rule as button
+/// bindings: `input::signature::matches` (VID/PID, and the serial when both sides have one).
 pub fn wheel_matches(wanted: &DeviceSignature, candidate: &DeviceSignature) -> bool {
-    wanted.vid.trim().eq_ignore_ascii_case(candidate.vid.trim())
-        && wanted.pid.trim().eq_ignore_ascii_case(candidate.pid.trim())
-        && match (&wanted.serial, &candidate.serial) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        }
+    crate::input::signature::matches(wanted, candidate)
 }
 
 /// Evaluate one detection event, using [`wheel_matches`].

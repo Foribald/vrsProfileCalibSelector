@@ -55,13 +55,8 @@ pub fn export_to(settings: &Settings, path: &Path) -> Result<(), String> {
 /// Read, migrate and validate `path`, and describe what it would change compared with
 /// `current`. Used for **import**.
 pub fn import_from(path: &Path, current: &Settings) -> Result<PendingImport, String> {
-    // Same strict rules as `Settings::import` (migrate, then validate), but tolerant of the
-    // UTF-8 byte order mark that editors such as Notepad add.
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let settings = Settings::parse(text).map_err(|e| e.to_string())?;
-    settings.validate().map_err(|e| e.to_string())?;
+    // Strict: migrate, then validate. A UTF-8 byte order mark (Notepad) is accepted.
+    let settings = Settings::import(path).map_err(|e| e.to_string())?;
     let diff = diff_settings(current, &settings);
     Ok(PendingImport {
         path: path.to_path_buf(),

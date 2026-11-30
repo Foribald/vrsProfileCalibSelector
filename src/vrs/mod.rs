@@ -5,8 +5,9 @@
 //! [`WheelbaseBackend`], so the engine and UI run against [`mock::MockBackend`].
 
 pub mod bundle;
-mod commands;
+pub mod commands;
 pub mod ffi;
+pub mod lazy;
 pub mod mock;
 pub mod real;
 mod worker;
@@ -36,6 +37,8 @@ pub trait WheelbaseBackend: Send {
     /// Initialize the SDK / find the wheel base. May fail at logon while USB is not ready; the
     /// worker retries every 10 s.
     fn connect(&mut self) -> Result<(), VrsError>;
+    /// Whether `connect` succeeded and the device is still believed to be there.
+    #[allow(dead_code)] // part of the contract; the worker tracks connection state itself
     fn is_connected(&self) -> bool;
     /// `LoadSettingsSync` + names + current index.
     fn list_profiles(&mut self) -> Result<ProfileList, VrsError>;

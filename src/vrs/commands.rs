@@ -61,14 +61,25 @@ fn config_tool_exe(cli: &Cli) -> Result<PathBuf> {
         .unwrap_or_else(paths::settings_path);
     let settings = Settings::load(&settings_path)
         .with_context(|| format!("reading settings {}", settings_path.display()))?;
-    Ok(match settings.general.config_tool_exe.as_deref() {
+    Ok(resolve_config_tool(
+        settings.general.config_tool_exe.as_deref(),
+    ))
+}
+
+/// The configured Config Tool path, or the default install location.
+pub fn resolve_config_tool(configured: Option<&str>) -> PathBuf {
+    match configured {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
         _ => paths::default_config_tool_exe(),
-    })
+    }
 }
 
 fn real_backend(cli: &Cli) -> Result<SdkBackend> {
-    let exe = config_tool_exe(cli)?;
+    real_backend_from(&config_tool_exe(cli)?)
+}
+
+/// Extract the SDK from the Config Tool `exe` (if needed) and load it.
+pub fn real_backend_from(exe: &std::path::Path) -> Result<SdkBackend> {
     if !exe.is_file() {
         bail!(
             "the DirectForce Config Tool was not found at {}.\n\
@@ -79,7 +90,7 @@ fn real_backend(cli: &Cli) -> Result<SdkBackend> {
         );
     }
     let sdk_dir = paths::sdk_dir();
-    bundle::ensure_extracted(&exe, &sdk_dir)
+    bundle::ensure_extracted(exe, &sdk_dir)
         .with_context(|| format!("extracting the VRS SDK from {}", exe.display()))?;
     let sdk = RealSdk::load(&sdk_dir).map_err(|e| anyhow::anyhow!("loading the VRS SDK: {e}"))?;
     Ok(SdkBackend::new(Box::new(sdk)))

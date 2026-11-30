@@ -22,9 +22,10 @@ use windows::{
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const VALUE_NAME: &str = "VrsProfileCalibSelector";
 
-/// The registry data for an exe path: the path in double quotes.
+/// The registry data for an exe path: the path in double quotes, started minimized (tray only,
+/// no settings window at logon).
 pub fn run_value(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
+    format!("\"{}\" --minimized", exe.display())
 }
 
 /// NUL-terminated UTF-16.
@@ -179,7 +180,7 @@ mod tests {
         let p = PathBuf::from(r"C:\Program Files\Vrs Selector\VrsProfileCalibSelector.exe");
         assert_eq!(
             run_value(&p),
-            r#""C:\Program Files\Vrs Selector\VrsProfileCalibSelector.exe""#
+            r#""C:\Program Files\Vrs Selector\VrsProfileCalibSelector.exe" --minimized"#
         );
     }
 

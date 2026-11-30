@@ -1,9 +1,6 @@
 // GUI subsystem: no console window when started from Explorer / autostart. CLI flags attach to
 // the parent console (see `platform::console`).
 #![windows_subsystem = "windows"]
-// Phase 0 skeleton: most contract items are unused until the agents' code lands.
-// Phase 2 (Lead) removes this allow.
-#![allow(dead_code)]
 
 mod app;
 mod auto;
@@ -25,6 +22,7 @@ fn main() -> ExitCode {
         platform::console::attach();
     }
     let _log_guard = core::logging::init(cli.console);
+    std::panic::set_hook(Box::new(|info| tracing::error!("panic: {info}")));
 
     match app::run(&cli) {
         Ok(()) => ExitCode::SUCCESS,

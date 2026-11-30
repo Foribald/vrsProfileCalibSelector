@@ -3,8 +3,6 @@
 //! Owned by the Lead. Agents must not edit this file; ask the Lead for changes.
 //! Everything that crosses a thread boundary or a module boundary is defined here.
 
-use std::time::Duration;
-
 use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 
@@ -272,6 +270,3 @@ pub struct SharedState {
     /// Last error/status line for the UI status bar.
     pub status: Option<String>,
 }
-
-/// Default selection timeout, see PLAN §3.1.
-pub const DEFAULT_SELECTION_TIMEOUT: Duration = Duration::from_millis(5000);
