@@ -47,6 +47,16 @@ pub struct Cli {
     #[arg(long)]
     pub list_controllers: bool,
 
+    // ---- Agent D (ui) ----
+    /// Open the settings window with fake data (mock wheel base and devices), no hardware needed.
+    #[arg(long)]
+    pub ui_demo: bool,
+
+    // ---- Agent E (auto) ----
+    /// Print game start/stop and wheel connect/disconnect events as they are detected.
+    #[arg(long)]
+    pub detect_demo: bool,
+
     // ---- Agent C (overlay) ----
     /// Cycle a fake list in the overlay for visual checks.
     #[arg(long)]
@@ -63,5 +73,6 @@ impl Cli {
             || self.apply_calibration.is_some()
             || self.list_controllers
             || self.overlay_demo
+            || self.detect_demo
     }
 }

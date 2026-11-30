@@ -16,3 +16,12 @@ pub fn spawn_detect_thread(
 ) -> std::thread::JoinHandle<()> {
     todo!("Agent E")
 }
+
+/// Handles `--detect-demo`: print detection events until Ctrl+C.
+pub fn handle_cli(cli: &crate::cli::Cli) -> anyhow::Result<bool> {
+    if cli.detect_demo {
+        println!("not implemented yet (Agent E: --detect-demo)");
+        return Ok(true);
+    }
+    Ok(false)
+}

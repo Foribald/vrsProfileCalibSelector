@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 
 use crate::{
+    auto,
     cli::Cli,
     core::{paths, settings::Settings},
-    input, overlay, vrs,
+    input, overlay, ui, vrs,
 };
 
 pub fn settings_path(cli: &Cli) -> PathBuf {
@@ -31,7 +32,12 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     }
 
     // One-shot commands; each module handles its own flags.
-    if vrs::handle_cli(cli)? || input::handle_cli(cli)? || overlay::handle_cli(cli)? {
+    if vrs::handle_cli(cli)?
+        || input::handle_cli(cli)?
+        || overlay::handle_cli(cli)?
+        || ui::handle_cli(cli)?
+        || auto::handle_cli(cli)?
+    {
         return Ok(());
     }
 
