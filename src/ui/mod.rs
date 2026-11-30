@@ -31,7 +31,7 @@ use crossbeam_channel::{Receiver, Sender};
 
 use crate::core::{
     settings::{OverlaySettings, Settings},
-    types::{CalibrationValues, EngineEvent, SharedState, UiCommand},
+    types::{EngineEvent, SharedState, UiCommand},
 };
 
 use self::{
@@ -126,7 +126,7 @@ struct Status {
 /// A calibration read that has been sent to the wheel base and not answered yet.
 struct PendingCapture {
     name: String,
-    rx: Receiver<Result<CalibrationValues, String>>,
+    rx: Receiver<Result<String, String>>,
 }
 
 struct SettingsApp {
@@ -474,25 +474,20 @@ impl SettingsApp {
         let name = p.name.clone();
         self.pending_capture = None;
         match result {
-            Ok(values) => {
+            Ok(profile) => {
                 let unique = logic::unique_name(
                     &name,
                     self.draft.calibrations.iter().map(|c| c.name.as_str()),
-                );
-                let summary = format!(
-                    "calibration profile {}, angle {}",
-                    values.calibration_profile.as_deref().unwrap_or("(none)"),
-                    values
-                        .rotation_deg
-                        .map_or_else(|| "(none)".to_string(), |d| format!("{d} deg"))
                 );
                 self.draft
                     .calibrations
                     .push(crate::core::types::Calibration {
                         name: unique.clone(),
-                        values,
+                        calibration_profile: profile.clone(),
                     });
-                self.info(format!("Captured '{unique}': {summary}"));
+                self.info(format!(
+                    "Captured '{unique}': calibration profile '{profile}'"
+                ));
             }
             Err(e) => self.error(format!("Could not read the wheel base: {e}")),
         }

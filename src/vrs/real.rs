@@ -162,18 +162,12 @@ symbols! {
     current_profile: unsafe extern "C" fn(u32) -> i32 = "CSharp_GetCurrentProfile",
     set_current_profile: unsafe extern "C" fn(u32, u32) -> u32 = "CSharp_SetCurrentProfile",
 
-    get_option: unsafe extern "C" fn(u32, u32, u32) -> *const c_char = "CSharp_GetOption",
-    set_option: unsafe extern "C" fn(u32, u32, u32, *const c_char) -> u32 = "CSharp_SetOption",
-
     cal_number: unsafe extern "C" fn(u32) -> i32 = "CSharp_GetCalibrationProfilesNumber",
     cal_name: unsafe extern "C" fn(u32, u32) -> *const c_char
         = "CSharp_GetCalibrationProfileName",
     cal_current: unsafe extern "C" fn(u32) -> i32 = "CSharp_GetCurrentCalibrationProfile",
     cal_set_current: unsafe extern "C" fn(u32, u32) -> u32
         = "CSharp_SetCurrentCalibrationProfile",
-
-    rotation_min: unsafe extern "C" fn() -> i16 = "CSharp_kRotationDegrees_Min_get",
-    rotation_max: unsafe extern "C" fn() -> i16 = "CSharp_kRotationDegrees_Max_get",
 }
 
 /// The loaded SDK. Keep it on the single worker thread (never `Sync`).
@@ -309,21 +303,6 @@ impl NativeSdk for RealSdk {
         guarded(|| unsafe { (self.api.set_current_profile)(dev, idx) != 0 })
     }
 
-    fn get_option(&mut self, dev: u32, profile: u32, option: u32) -> Result<String, String> {
-        guarded(|| Self::text(unsafe { (self.api.get_option)(dev, profile, option) }))
-    }
-
-    fn set_option(
-        &mut self,
-        dev: u32,
-        profile: u32,
-        option: u32,
-        value: &str,
-    ) -> Result<bool, String> {
-        let value = CString::new(value).map_err(|_| "option value contains NUL".to_string())?;
-        guarded(|| unsafe { (self.api.set_option)(dev, profile, option, value.as_ptr()) != 0 })
-    }
-
     fn calibration_profiles_number(&mut self, dev: u32) -> Result<i32, String> {
         guarded(|| unsafe { (self.api.cal_number)(dev) })
     }
@@ -338,15 +317,6 @@ impl NativeSdk for RealSdk {
 
     fn set_current_calibration_profile(&mut self, dev: u32, idx: u32) -> Result<bool, String> {
         guarded(|| unsafe { (self.api.cal_set_current)(dev, idx) != 0 })
-    }
-
-    fn rotation_limits(&mut self) -> Result<(i32, i32), String> {
-        guarded(|| unsafe {
-            (
-                i32::from((self.api.rotation_min)()),
-                i32::from((self.api.rotation_max)()),
-            )
-        })
     }
 }
 

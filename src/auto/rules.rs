@@ -9,8 +9,7 @@
 //! * Master switches `auto_profile.enabled` / `auto_calibration.enabled` and per-rule `enabled`
 //!   are honored. Rules that refer to an unknown game or calibration are skipped with a warning.
 //!
-//! Re-applying the calibration angle after a profile change (PLAN §4.3) is the engine's job (it
-//! owns both applies), not a rule: this module only decides *what* to apply on detection.
+//! This module only decides *what* to apply on detection; the engine applies it.
 
 use crate::core::{
     settings::{CalibrationRule, Settings},
@@ -142,7 +141,7 @@ mod tests {
     use super::*;
     use crate::core::{
         settings::{CalibrationRule, ProfileRule},
-        types::{Calibration, CalibrationValues},
+        types::Calibration,
     };
 
     fn started(id: &str) -> DetectEvent {
@@ -196,7 +195,7 @@ mod tests {
             .iter()
             .map(|n| Calibration {
                 name: (*n).into(),
-                values: CalibrationValues::default(),
+                calibration_profile: (*n).into(),
             })
             .collect();
         s

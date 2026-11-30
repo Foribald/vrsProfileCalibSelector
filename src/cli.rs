@@ -38,14 +38,13 @@ pub struct Cli {
     #[arg(long, value_name = "PROFILE")]
     pub select: Option<String>,
 
-    /// Print the wheel base's active calibration profile and rotation angle.
+    /// Print the wheel base's active calibration profile.
     #[arg(long)]
     pub read_calibration: bool,
 
-    /// Select a calibration profile (use `-` to leave it) and set the rotation angle in whole
-    /// degrees (use `-` to leave it) on the wheel base.
-    #[arg(long, num_args = 2, value_names = ["CALIBRATION_PROFILE", "ANGLE"])]
-    pub apply_calibration: Option<Vec<String>>,
+    /// Select this on-device calibration profile (it carries the steering center), then exit.
+    #[arg(long, value_name = "CALIBRATION_PROFILE")]
+    pub apply_calibration: Option<String>,
 
     // ---- Agent B (input) ----
     /// List controllers and show live button numbers.

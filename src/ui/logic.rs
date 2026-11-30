@@ -619,10 +619,7 @@ impl PublishGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{
-        settings::{Binding, BindingAction, Game, ProfileRule},
-        types::CalibrationValues,
-    };
+    use crate::core::settings::{Binding, BindingAction, Game, ProfileRule};
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -703,20 +700,17 @@ mod tests {
         assert!(parse_exe_list("  ").is_empty());
     }
 
-    fn cal(name: &str, c: &str, a: u16) -> Calibration {
+    fn cal(name: &str, c: &str) -> Calibration {
         Calibration {
             name: name.into(),
-            values: CalibrationValues {
-                calibration_profile: Some(c.into()),
-                rotation_deg: Some(a),
-            },
+            calibration_profile: c.into(),
         }
     }
 
     #[test]
     fn rename_and_remove_calibration_follow_references() {
         let mut s = Settings {
-            calibrations: vec![cal("A", "p1", 200), cal("B", "p2", 400)],
+            calibrations: vec![cal("A", "p1"), cal("B", "p2")],
             calibration_list: names(&["B", "A"]),
             ..Settings::default()
         };
@@ -751,7 +745,7 @@ mod tests {
     #[test]
     fn calibration_name_problems() {
         let mut s = Settings {
-            calibrations: vec![cal("A", "p", 300), cal("A", "p", 300), cal(" ", "p", 300)],
+            calibrations: vec![cal("A", "p"), cal("A", "p"), cal(" ", "p")],
             ..Settings::default()
         };
         assert_eq!(calibration_name_problem(&s, 0), Some("duplicate name"));
@@ -888,7 +882,7 @@ mod tests {
     fn diff_counts_every_table() {
         let mut old = Settings {
             profile_list: names(&["A", "B"]),
-            calibrations: vec![cal("X", "p", 300), cal("Y", "p", 300)],
+            calibrations: vec![cal("X", "p"), cal("Y", "p")],
             ..Settings::default()
         };
         old.bindings.push(Binding {
@@ -900,7 +894,7 @@ mod tests {
 
         let mut new = old.clone();
         new.profile_list = names(&["B", "A"]);
-        new.calibrations = vec![cal("X", "p", 360), cal("Z", "p", 300)];
+        new.calibrations = vec![cal("X", "q"), cal("Z", "p")];
         new.bindings.push(Binding {
             action: BindingAction::Calibration,
             device: DeviceSignature::new(1, 2),

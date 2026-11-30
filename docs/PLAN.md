@@ -105,9 +105,9 @@ Open --list becomes empty / device lost--> cancel ; -> Idle
 
 ### 3.5 Auto calibration (per detected wheel)
 
-- A calibration is a named **on-device calibration profile (steering center) + rotation angle**
-  for one rim (decision D2, revised, see §4.3). The app
-  stores calibrations itself, in `settings.calibrations` (see §4.3).
+- A calibration is a named reference to an **on-device calibration profile** (it holds the steering
+  center) for one rim (decision D2, revised, see §4.3). The app stores calibrations itself, in
+  `settings.calibrations` (see §4.3). The rotation angle is not managed by the app.
 - Rule table: `{ enabled, wheel: DeviceSignature, calibration_name }`. The master switch is
   "Auto calibration: on/off".
 - When a configured wheel connects (or is already connected at startup), apply its calibration.
@@ -155,9 +155,9 @@ rims swaps the controller.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 3,
   "general": { "autostart": true, "selection_timeout_ms": 5000, "speak": false,
-               "config_tool_exe": null, "calibration_overrides_profile_angle": true },
+               "config_tool_exe": null },
   "overlay": { "monitor": 0, "anchor": "top_left", "offset": [40, 40],
                "font_px": 28, "opacity": 0.85 },
   "devices": [ { "vid": "1FC9", "pid": "8253", "name": "Ascher F28-SC", "serial": null, "visible": true } ],
@@ -173,12 +173,12 @@ rims swaps the controller.
                     "rules": [ { "enabled": true, "game_id": "iracing", "profile": "iRacing GT3" } ] },
   "auto_calibration": { "enabled": true,
                         "rules": [ { "enabled": true, "wheel": { "vid": "1FC9", "pid": "8253" }, "calibration": "F28 rim" } ] },
-  "calibrations": [ { "name": "F28 rim",     "calibration_profile": "F28 rim",     "rotation_deg": 540 },
-                    { "name": "Formula rim", "calibration_profile": "Formula rim", "rotation_deg": 360 } ]
+  "calibrations": [ { "name": "F28 rim",     "calibration_profile": "F28 rim" },
+                    { "name": "Formula rim", "calibration_profile": "Formula rim" } ]
 }
 ```
 
-`calibration_profile` is the name of a calibration profile stored on the wheel base; `rotation_deg` is whole degrees lock to lock (180..=2160). Either may be omitted, meaning "leave unchanged". The schema is version 2 (version 1 files are migrated).
+`calibration_profile` is the name of a calibration profile stored on the wheel base (required, non-empty). The schema is version 3. Older files are migrated: `center_offset`, `rotation_deg` and `general.calibration_overrides_profile_angle` are dropped, and a calibration without a `calibration_profile` gets its own `name` as best guess (the UI warns about names that are not on the device).
 
 ---
 
@@ -204,8 +204,7 @@ mocks (`--mock` CLI flag).
 ### 4.2 VRS backend (Rust ↔ SDK)
 
 `trait WheelbaseBackend { connect() /* finds "Wheel Base" */, list_profiles(), apply_profile(name),
-list_calibration_profiles(), read_calibration() -> CalibrationValues,
-write_calibration(&CalibrationValues) }`
+list_calibration_profiles(), apply_calibration_profile(name) }`
 
 - **Preferred: direct FFI.** Load the native `direct_force_sdk_csharp.dll` with `libloading`.
   Call the same exported functions the managed wrapper P/Invokes (SWIG exports, e.g.
@@ -218,28 +217,25 @@ write_calibration(&CalibrationValues) }`
   replicate. Needs the .NET 8 runtime (present) and SDK (to build).
 - Task A1 decides between the two. Everything else codes against the trait.
 
-### 4.3 Calibration = on-device calibration profile + rotation angle (decided, revised)
+### 4.3 Calibration = a named on-device calibration profile (decided, revised twice)
 
 Spike A1 (`docs/sdk-findings.md`) showed that the SDK cannot read or write the steering center as
 a number. The center lives in named **calibration profiles stored on the wheel base**; new ones
-can only be created by the Config Tool's guided wizard (turn the base to both end stops). The
-rotation angle, in contrast, is a per-profile option that can be set freely. So:
+can only be created by the Config Tool's guided wizard (turn the base to both end stops). The user
+then decided that the app does **not manage the rotation angle** at all (it is a per-profile
+option the user keeps setting in the Config Tool). So:
 
-- A calibration is `{ name, calibration_profile?, rotation_deg? }` stored by the app in
-  `settings.calibrations`. `None` means "leave unchanged".
+- A calibration is `{ name, calibration_profile }` stored by the app in `settings.calibrations`:
+  a named reference to an on-device calibration profile.
 - **Prerequisite:** the user creates one calibration profile per rim once, in the Config Tool. The
   app lists them (`WheelbaseBackend::list_calibration_profiles`) in the Calibrations tab.
-- **Capture:** "Capture current as…" reads the active calibration profile and the current angle.
-- **Apply:** select the calibration profile (`SetCurrentCalibrationProfile`), set the angle with
-  `SetOption(dev, profile, 3, "<deg>")`, then `UpdateSettingsSync`. The angle is **not** saved to
-  the device (no `SaveSettingsSync`), so it stays transient.
-- **Angle per profile:** switching a profile restores that profile's own angle (confirmed by the
-  SDK analysis). With `calibration_overrides_profile_angle` on (default) the engine re-applies the
-  active calibration's angle right after every profile change. The calibration profile (center) is
-  device-level and is not affected by profile switches.
+- **Capture:** "Capture current as…" stores the calibration profile that is active on the device.
+- **Apply:** `SetCurrentCalibrationProfile` (no-op if already active), then `UpdateSettingsSync`
+  (rig VERIFY: it may be redundant). Nothing is saved to the device.
 - The "active calibration" is the last one the app applied, persisted in `state.json`, so the
   overlay can mark it with `•`.
-- Out of scope: running the calibration wizard from the app. There is no recenter command.
+- Out of scope: running the calibration wizard from the app, the rotation angle, a recenter
+  command.
 
 ### 4.4 Crates (pin exact versions in Phase 0)
 
@@ -283,9 +279,8 @@ list below:
 - CLI flags are all declared in `cli.rs`. Each agent implements its own flags in its module's
   `handle_cli`, so nobody edits `cli.rs` or `app.rs`. `--settings-file <path>` and
   `--print-settings` were added.
-- The mock has no calibrations list: calibrations live in settings (§4.3). Instead each mock
-  profile has its own angle, so a profile switch overwrites the angle like the real device is
-  expected to. `fail_every` replaces the failure *rate* (deterministic).
+- The mock has 6 profiles and 3 calibration profiles (§4.3). `fail_every` replaces the failure
+  *rate* (deterministic).
 - `--mock` is parsed but the mock is only wired into the app in Phase 2.
 - `#![allow(dead_code)]` in `main.rs` and `unused_dependencies = "allow"` in `Cargo.toml` are
   temporary. Phase 2 removes them.
@@ -318,8 +313,7 @@ backend trait and the UI Calibrations tab. `Settings::parse` now accepts a UTF-8
 **Status: DONE 2026-11-30** (291 tests, clippy clean). What was built:
 - `core/engine.rs`: one event loop for button presses, selector timeouts, auto rules, VRS replies,
   UI commands and settings changes. One apply path for selectors, auto rules and the window.
-  Replies from the worker are matched to commands in order, so the silent angle re-apply after a
-  profile change never shows an overlay. Presses are ignored while paused and while the settings
+  Presses are ignored while paused and while the settings
   window is waiting for a button. Entries missing on the device are skipped. Every hardware
   boundary is injected, so it has 25 unit tests.
 - `app.rs`: starts the threads (input, detect, vrs worker, overlay, ticker, device discovery, a
@@ -331,8 +325,12 @@ backend trait and the UI Calibrations tab. `Settings::parse` now accepts a UTF-8
 - `--minimized` flag; the autostart entry uses it, so logon starts in the tray.
 - Agent B's `signature::matches` now backs the auto-calibration rules; `--detect-demo` uses real
   wheel presence; panics are written to the log (the GUI build has no console).
-- Not done: re-applying the angle after a plain list refresh (rig item 3 in
-  `docs/sdk-findings.md` decides whether that is needed).
+
+### Rotation angle removed (2026-11-30, user decision)
+
+A calibration is only a reference to an on-device calibration profile (§4.3, D2). All angle code is
+gone: `CalibrationValues`, `GetOption`/`SetOption`, the angle re-apply after a profile change and
+the `calibration_overrides_profile_angle` setting. Settings schema version 3 migrates older files.
 
 ### Phase 3: Review & hardware QA
 - **Review agent**: run `/code-review` on the merged branch. Check thread shutdown, channel
@@ -363,7 +361,6 @@ Only A's final step and P3 need real hardware.
 | Risk | Mitigation |
 |---|---|
 | Calibration profiles must be created in the Config Tool (the app cannot run the wizard) | Documented prerequisite (§4.3); the UI says so next to the dropdown |
-| A profile switch overwrites the rim's angle | Re-apply the calibration angle after each profile change (setting, on by default) |
 | The SWIG native API is hard to call from Rust | C# sidecar fallback (§4.2) |
 | The overlay is hidden by exclusive fullscreen | Document borderless requirement, TTS fallback |
 | The overlay steals focus and the game loses input | NOACTIVATE styles + the C4 focus test |
@@ -375,8 +372,9 @@ Only A's final step and P3 need real hardware.
 ## 7. Decisions (2026-11-30)
 
 - **D1** The first button press highlights the **currently active** entry.
-- **D2** Calibration = **steering center + rotation angle per rim**. Revised 2026-11-30 after spike
-  A1: the center cannot be set numerically, so a calibration is an **on-device calibration profile
-  + rotation angle** (§4.3). Chosen by the user over "angle only" and "run the wizard in-app".
+- **D2** Calibration = **steering center per rim**. Revised 2026-11-30 after spike A1: the center
+  cannot be set numerically, so a calibration is a named reference to an **on-device calibration
+  profile** (§4.3), created once per rim with the Config Tool's wizard. Revised again the same day
+  by the user: the rotation angle is **not managed by the app**.
 - **D3** No revert when a game exits.
 - **D4** Wheel base only. Pedals are out of scope.

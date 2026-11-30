@@ -183,8 +183,12 @@ impl Worker {
                 }
                 sent && self.refresh_after_change(true)
             }
-            VrsCmd::ApplyCalibration { name, values } => {
-                let (result, lost) = Self::text(self.backend.write_calibration(&values));
+            VrsCmd::ApplyCalibration {
+                name,
+                calibration_profile,
+            } => {
+                let (result, lost) =
+                    Self::text(self.backend.apply_calibration_profile(&calibration_profile));
                 let sent = self.send(VrsReply::CalibrationApplied { name, result });
                 if lost {
                     self.lost_connection();
@@ -192,7 +196,13 @@ impl Worker {
                 sent && self.refresh_after_change(false)
             }
             VrsCmd::ReadCalibration(reply) => {
-                let (result, lost) = Self::text(self.backend.read_calibration());
+                // The active calibration profile is the device's "current calibration".
+                let active = self.backend.list_calibration_profiles().and_then(|l| {
+                    l.current_name()
+                        .map(str::to_string)
+                        .ok_or_else(|| VrsError::Sdk("no calibration profile is active".into()))
+                });
+                let (result, lost) = Self::text(active);
                 let _ = reply.send(result);
                 if lost {
                     self.lost_connection();
@@ -235,10 +245,7 @@ mod tests {
     use crossbeam_channel::{bounded, unbounded};
 
     use super::*;
-    use crate::{
-        core::types::{CalibrationValues, ProfileList},
-        vrs::mock::MockBackend,
-    };
+    use crate::{core::types::ProfileList, vrs::mock::MockBackend};
 
     const WAIT: Duration = Duration::from_secs(3);
 
@@ -302,13 +309,9 @@ mod tests {
             self.gate()?;
             self.inner.list_calibration_profiles()
         }
-        fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError> {
+        fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
             self.gate()?;
-            self.inner.read_calibration()
-        }
-        fn write_calibration(&mut self, values: &CalibrationValues) -> Result<(), VrsError> {
-            self.gate()?;
-            self.inner.write_calibration(values)
+            self.inner.apply_calibration_profile(name)
         }
     }
 
@@ -368,13 +371,6 @@ mod tests {
         fn shutdown(self) {
             self.cmds.send(VrsCmd::Shutdown).unwrap();
             self.handle.join().unwrap();
-        }
-    }
-
-    fn cal(profile: Option<&str>, deg: Option<u16>) -> CalibrationValues {
-        CalibrationValues {
-            calibration_profile: profile.map(str::to_string),
-            rotation_deg: deg,
         }
     }
 
@@ -467,7 +463,7 @@ mod tests {
         rig.cmds
             .send(VrsCmd::ApplyCalibration {
                 name: "GT".into(),
-                values: cal(Some("GT rim"), Some(500)),
+                calibration_profile: "GT rim".into(),
             })
             .unwrap();
         match rig.next() {
@@ -484,10 +480,7 @@ mod tests {
         // And the device really has it.
         let (tx, rx) = bounded(1);
         rig.cmds.send(VrsCmd::ReadCalibration(tx)).unwrap();
-        assert_eq!(
-            rx.recv_timeout(WAIT).unwrap(),
-            Ok(cal(Some("GT rim"), Some(500)))
-        );
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Ok("GT rim".to_string()));
         rig.shutdown();
     }
 
@@ -500,7 +493,7 @@ mod tests {
         rig.cmds
             .send(VrsCmd::ApplyCalibration {
                 name: "Bad".into(),
-                values: cal(Some("Nope"), None),
+                calibration_profile: "Nope".into(),
             })
             .unwrap();
         match rig.next() {
@@ -521,10 +514,7 @@ mod tests {
         rig.expect_lists();
         let (tx, rx) = bounded(1);
         rig.cmds.send(VrsCmd::ReadCalibration(tx)).unwrap();
-        assert_eq!(
-            rx.recv_timeout(WAIT).unwrap(),
-            Ok(cal(Some("F28 rim"), Some(540)))
-        );
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Ok("F28 rim".to_string()));
         assert!(rig.replies.try_recv().is_err(), "no stray worker reply");
         rig.shutdown();
     }
@@ -591,11 +581,8 @@ mod tests {
             fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
                 self.0.list_calibration_profiles()
             }
-            fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError> {
-                self.0.read_calibration()
-            }
-            fn write_calibration(&mut self, v: &CalibrationValues) -> Result<(), VrsError> {
-                self.0.write_calibration(v)
+            fn apply_calibration_profile(&mut self, n: &str) -> Result<(), VrsError> {
+                self.0.apply_calibration_profile(n)
             }
         }
         let rig = start(FailingLists(MockBackend::default()));

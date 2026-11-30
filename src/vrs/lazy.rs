@@ -7,7 +7,7 @@
 //! once per distinct message, not every 10 s.
 
 use super::{VrsError, WheelbaseBackend};
-use crate::core::types::{CalibrationValues, ProfileList};
+use crate::core::types::ProfileList;
 
 type Factory = Box<dyn FnMut() -> Result<Box<dyn WheelbaseBackend>, String> + Send>;
 
@@ -70,12 +70,8 @@ impl WheelbaseBackend for LazyBackend {
         self.inner()?.list_calibration_profiles()
     }
 
-    fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError> {
-        self.inner()?.read_calibration()
-    }
-
-    fn write_calibration(&mut self, values: &CalibrationValues) -> Result<(), VrsError> {
-        self.inner()?.write_calibration(values)
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
+        self.inner()?.apply_calibration_profile(name)
     }
 }
 
@@ -120,12 +116,11 @@ mod tests {
         assert_eq!(b.list_profiles().unwrap().names.len(), 6);
         assert_eq!(b.list_calibration_profiles().unwrap().names.len(), 3);
         b.apply_profile("Rally").unwrap();
-        assert_eq!(b.read_calibration().unwrap().rotation_deg, Some(720));
-        b.write_calibration(&CalibrationValues {
-            calibration_profile: Some("GT rim".into()),
-            rotation_deg: Some(300),
-        })
-        .unwrap();
+        b.apply_calibration_profile("GT rim").unwrap();
+        assert_eq!(
+            b.list_calibration_profiles().unwrap().current_name(),
+            Some("GT rim")
+        );
         b.connect().unwrap(); // reconnect reuses the same inner backend
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }

@@ -1,51 +1,34 @@
 //! Fake wheel base for development without hardware (`--mock`). **Owner: Lead.**
 //!
 //! Behaves like the real thing where it matters to our logic (see `docs/sdk-findings.md`):
-//! * 6 profiles, each with its own stored rotation angle, so switching a profile **changes the
-//!   current angle** (PLAN §4.3: the app must be able to re-apply the calibration angle).
+//! * 6 profiles; applying the already-active profile is a no-op.
 //! * 3 device-level calibration profiles (they carry the steering center). Selecting one is
 //!   independent of the wheel base profile.
-//! * Applying the already-active profile is a no-op.
-//! * `fail_every = Some(n)` makes every n-th apply/write fail, to exercise error paths.
+//! * `fail_every = Some(n)` makes every n-th apply fail, to exercise error paths.
 //! * `disconnect()` / `connect()` simulate unplugging.
 
 use super::{VrsError, WheelbaseBackend};
-use crate::core::types::{CalibrationValues, ProfileList};
+use crate::core::types::ProfileList;
 
-pub const MOCK_PROFILES: [(&str, u16); 6] = [
-    ("iRacing GT3", 540),
-    ("iRacing Formula", 360),
-    ("LMU Hypercar", 400),
-    ("LMU GT3", 540),
-    ("Rally", 720),
-    ("Drift", 900),
+pub const MOCK_PROFILES: [&str; 6] = [
+    "iRacing GT3",
+    "iRacing Formula",
+    "LMU Hypercar",
+    "LMU GT3",
+    "Rally",
+    "Drift",
 ];
 
 /// Calibration profiles stored on the mock wheel base (the steering center lives in these).
 pub const MOCK_CALIBRATION_PROFILES: [&str; 3] = ["F28 rim", "Formula rim", "GT rim"];
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct MockBackend {
     connected: bool,
     pub current: usize,
     pub current_calibration: usize,
-    /// Rotation angle currently applied on the device.
-    pub rotation_deg: u16,
     pub fail_every: Option<u32>,
     writes: u32,
-}
-
-impl Default for MockBackend {
-    fn default() -> Self {
-        Self {
-            connected: false,
-            current: 0,
-            current_calibration: 0,
-            rotation_deg: MOCK_PROFILES[0].1,
-            fail_every: None,
-            writes: 0,
-        }
-    }
 }
 
 impl MockBackend {
@@ -89,10 +72,7 @@ impl WheelbaseBackend for MockBackend {
         self.require_connected()?;
         Ok(ProfileList {
             current: self.current,
-            names: MOCK_PROFILES
-                .iter()
-                .map(|(n, _)| (*n).to_string())
-                .collect(),
+            names: MOCK_PROFILES.iter().map(|n| (*n).to_string()).collect(),
         })
     }
 
@@ -100,15 +80,13 @@ impl WheelbaseBackend for MockBackend {
         self.require_connected()?;
         let idx = MOCK_PROFILES
             .iter()
-            .position(|(n, _)| *n == name)
+            .position(|n| *n == name)
             .ok_or_else(|| VrsError::ProfileNotFound(name.to_string()))?;
         if idx == self.current {
             return Ok(());
         }
         self.maybe_fail()?;
         self.current = idx;
-        // Like the real Config Tool, the angle is a per-profile setting.
-        self.rotation_deg = MOCK_PROFILES[idx].1;
         Ok(())
     }
 
@@ -123,35 +101,17 @@ impl WheelbaseBackend for MockBackend {
         })
     }
 
-    fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError> {
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
         self.require_connected()?;
-        Ok(CalibrationValues {
-            calibration_profile: Some(
-                MOCK_CALIBRATION_PROFILES[self.current_calibration].to_string(),
-            ),
-            rotation_deg: Some(self.rotation_deg),
-        })
-    }
-
-    fn write_calibration(&mut self, values: &CalibrationValues) -> Result<(), VrsError> {
-        self.require_connected()?;
-        // Validate everything first so a bad name never applies half of the change.
-        let profile = match &values.calibration_profile {
-            Some(name) => Some(
-                MOCK_CALIBRATION_PROFILES
-                    .iter()
-                    .position(|n| n == name)
-                    .ok_or_else(|| VrsError::CalibrationProfileNotFound(name.clone()))?,
-            ),
-            None => None,
-        };
+        let idx = MOCK_CALIBRATION_PROFILES
+            .iter()
+            .position(|n| *n == name)
+            .ok_or_else(|| VrsError::CalibrationProfileNotFound(name.to_string()))?;
+        if idx == self.current_calibration {
+            return Ok(());
+        }
         self.maybe_fail()?;
-        if let Some(idx) = profile {
-            self.current_calibration = idx;
-        }
-        if let Some(deg) = values.rotation_deg {
-            self.rotation_deg = deg;
-        }
+        self.current_calibration = idx;
         Ok(())
     }
 }
@@ -164,13 +124,6 @@ mod tests {
         let mut m = MockBackend::default();
         m.connect().unwrap();
         m
-    }
-
-    fn cal(profile: Option<&str>, deg: Option<u16>) -> CalibrationValues {
-        CalibrationValues {
-            calibration_profile: profile.map(str::to_string),
-            rotation_deg: deg,
-        }
     }
 
     #[test]
@@ -189,15 +142,17 @@ mod tests {
             m.apply_profile("Rally"),
             Err(VrsError::NotConnected)
         ));
+        assert!(matches!(
+            m.apply_calibration_profile("GT rim"),
+            Err(VrsError::NotConnected)
+        ));
     }
 
     #[test]
-    fn apply_profile_switches_and_changes_angle() {
+    fn apply_profile_switches() {
         let mut m = connected();
         m.apply_profile("Drift").unwrap();
-        let list = m.list_profiles().unwrap();
-        assert_eq!(list.current_name(), Some("Drift"));
-        assert_eq!(m.read_calibration().unwrap().rotation_deg, Some(900));
+        assert_eq!(m.list_profiles().unwrap().current_name(), Some("Drift"));
     }
 
     #[test]
@@ -210,76 +165,52 @@ mod tests {
     }
 
     #[test]
-    fn calibration_selects_profile_and_sets_angle() {
+    fn calibration_profile_is_selected() {
         let mut m = connected();
-        m.write_calibration(&cal(Some("GT rim"), Some(123)))
-            .unwrap();
-        let read = m.read_calibration().unwrap();
-        assert_eq!(read, cal(Some("GT rim"), Some(123)));
-        assert_eq!(m.list_calibration_profiles().unwrap().current, 2);
-    }
-
-    #[test]
-    fn calibration_none_fields_are_left_unchanged() {
-        let mut m = connected();
-        m.write_calibration(&cal(Some("Formula rim"), Some(300)))
-            .unwrap();
-        m.write_calibration(&cal(None, Some(400))).unwrap();
-        assert_eq!(
-            m.read_calibration().unwrap(),
-            cal(Some("Formula rim"), Some(400))
-        );
-        m.write_calibration(&cal(Some("F28 rim"), None)).unwrap();
-        assert_eq!(
-            m.read_calibration().unwrap(),
-            cal(Some("F28 rim"), Some(400))
-        );
+        m.apply_calibration_profile("GT rim").unwrap();
+        let list = m.list_calibration_profiles().unwrap();
+        assert_eq!(list.current_name(), Some("GT rim"));
+        assert_eq!(list.current, 2);
     }
 
     #[test]
     fn unknown_calibration_profile_changes_nothing() {
         let mut m = connected();
-        let before = m.read_calibration().unwrap();
         assert!(matches!(
-            m.write_calibration(&cal(Some("Nope"), Some(999))),
+            m.apply_calibration_profile("Nope"),
             Err(VrsError::CalibrationProfileNotFound(_))
         ));
-        assert_eq!(m.read_calibration().unwrap(), before);
+        assert_eq!(m.list_calibration_profiles().unwrap().current, 0);
     }
 
     #[test]
-    fn profile_switch_overwrites_angle_but_not_calibration_profile() {
+    fn calibration_profile_is_independent_of_the_profile() {
         let mut m = connected();
-        m.write_calibration(&cal(Some("GT rim"), Some(123)))
-            .unwrap();
+        m.apply_calibration_profile("GT rim").unwrap();
         m.apply_profile("Rally").unwrap();
-        let after = m.read_calibration().unwrap();
         assert_eq!(
-            after.rotation_deg,
-            Some(720),
-            "profile angle overwrote ours"
-        );
-        assert_eq!(
-            after.calibration_profile.as_deref(),
-            Some("GT rim"),
-            "the center belongs to the device-level calibration profile"
+            m.list_calibration_profiles().unwrap().current_name(),
+            Some("GT rim")
         );
     }
 
     #[test]
-    fn applying_active_profile_is_a_noop() {
+    fn applying_the_active_one_is_a_noop() {
         let mut m = connected();
         m.fail_every = Some(1); // any real write would fail
         m.apply_profile("iRacing GT3").unwrap();
+        m.apply_calibration_profile("F28 rim").unwrap();
     }
 
     #[test]
     fn fail_every_n_fails_the_nth_write() {
         let mut m = connected();
         m.fail_every = Some(2);
-        let v = cal(None, Some(500));
-        assert!(m.write_calibration(&v).is_ok());
-        assert!(matches!(m.write_calibration(&v), Err(VrsError::Sdk(_))));
-        assert!(m.write_calibration(&v).is_ok());
+        assert!(m.apply_calibration_profile("GT rim").is_ok());
+        assert!(matches!(
+            m.apply_calibration_profile("Formula rim"),
+            Err(VrsError::Sdk(_))
+        ));
+        assert!(m.apply_calibration_profile("Formula rim").is_ok());
     }
 }
