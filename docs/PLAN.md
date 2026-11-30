@@ -306,87 +306,12 @@ list below:
 
 ### Phase 1: parallel agents
 
-**Status (2026-11-30):** B, C, D, E and A1/A2 are done and merged into `main` (209 tests pass).
-A3-A5 (the real SDK calls, the worker thread, the VRS CLI) are the remaining Phase 1 work. After
-spike A1 the calibration design changed (§4.3, D2), and the Lead updated `core/types.rs`, the
-settings schema (now version 2, with a v1 migration), the mock, the backend trait and the UI
-Calibrations tab to match. Also fixed: `Settings::parse` now accepts a UTF-8 BOM.
-
-**Agent A: VRS SDK backend** *(critical path, needs the Config Tool exe; final test on the rig)*
-- A1 **Spike (do first, report back before coding the rest):** extract the SDK with a quick
-  port of the bundle extractor. Dump the `DirectForceSdk` public API and its `DllImport`
-  entry points (REA MCP on `SmartyCo.DirectForce.Wrapper.dll`). Answer: (1) can every call used in
-  §1 be made directly against the native DLL? (2) which members get and set **steering center**
-  and **rotation angle**, with units, and is there a "set center here" command? (3) is the angle
-  stored per profile and the center per device (§4.3)? (4) is the SDK thread-affine? Write the
-  findings to `docs/sdk-findings.md`. Choose §4.2 FFI or sidecar, and confirm or adjust §4.3.
-- A2 `bundle.rs`: extractor, stamp file, tests on a synthetic bundle built in the test.
-- A3 `ffi.rs` (or sidecar): Initialize with retry, find the wheel base, profiles, apply with the
-  200 ms retry, list and select calibration profiles, read and write the rotation angle.
-- A4 VRS worker thread wrapper. Reconnect when a device disappears. Cache the lists and refresh on
-  request.
-- A5 CLI parity with the reference: `--list`, `--select <name>`, `--read-calibration`,
-  `--apply-calibration <center> <angle>`.
-- DoD: unit tests for the bundle parser. Manual checklist on the rig: list, switch profile while
-  VRS ONE is open, capture and apply calibration profile + angle, check that the angle survives a profile switch
-  (with the override on), unplug and replug.
-
-**Agent B: Input & device discovery**
-- B1 `winmm.rs`: slot scan, caps (VID/PID/name/numButtons), 20 ms poll, rising-edge detection,
-  disconnect/reconnect, no fire for buttons already held.
-- B2 `discovery.rs`: hidapi enumeration of game controllers, registry OEM key enumeration, merge
-  and de-duplicate into `DiscoveredDevice { signature, connected, sources }`.
-- B3 `signature.rs`: matching rules from §3.6, with exhaustive unit tests (same VID/PID twins,
-  serial vs no serial).
-- B4 Capture API: `capture_next_button(timeout) -> (DeviceSignature, button)` for the UI.
-- B5 Presence query `connected_signatures()` for Agent E.
-- DoD: tests for matching and edge logic (driven by a fake slot reader). `--list-controllers` CLI
-  prints devices and live button numbers, like `Find-Controller-Buttons.cmd`.
-
-**Agent C: Selector state machine + overlay**
-- C1 `core/selector.rs`: exactly §3.1, with an injectable clock. Tests: first press highlights
-  the active entry, wrap-around, timeout reset on each press, active-not-in-list → index 0,
-  single-item list, empty list, cancel by other selector, a single press then timeout is a no-op.
-- C2 `overlay/win32.rs`: layered topmost click-through no-activate window, GDI or Direct2D text,
-  DPI-aware (per-monitor v2). Renders `OverlayModel { title, items, highlight, active,
-  countdown_s, status }`.
-- C3 Monitor/anchor/offset/font/opacity from settings, applied live.
-- C4 `--overlay-demo` CLI that cycles a fake list, for visual checks over a borderless game.
-- DoD: selector tests pass. Demo checked: game focus is never lost (verify with
-  `GetForegroundWindow` before and after show).
-
-**Agent D: Settings UI, tray, platform**
-- D1 eframe app with tabs:
-  - **General**: autostart, timeout, Config Tool path, voice, "calibration angle overrides
-    profile angle". Shows wheel base connection status.
-  - **Devices**: discovered list with sources and connected state, "show" ticks, identify-by-press.
-  - **Buttons**: bindings with "Press to bind" (uses B4).
-  - **Profiles**: all device profiles, tick + reorder → `profile_list`.
-  - **Calibrations**: table of named calibrations (name, center, angle). "Capture current as…",
-    edit, delete, "Apply now" to test. Tick + reorder → `calibration_list`.
-  - **Auto Profile**: master switch, games table (built-ins read-only + custom add), rules table
-    with game and profile dropdowns.
-  - **Auto Calibration**: master switch, rules table with wheel (visible devices only) and
-    calibration dropdowns.
-  - **Overlay**: position, font, opacity, "Preview" button.
-- D2 Export / Import buttons (rfd dialogs; validate, show a diff summary, confirm, hot-reload).
-- D3 Tray icon: Open settings, Pause/resume buttons, Exit. Closing the window hides it.
-- D4 `platform/`: autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
-  single-instance named mutex (a second launch tells the first one to open settings), SAPI TTS.
-- D5 Works fully in `--mock` mode with fake devices.
-- DoD: every settings field can be edited and saved. Import/export round-trips. Screenshot each
-  tab in mock mode.
-
-**Agent E: Auto detection & rules**
-- E1 `games.rs`: ToolHelp32 snapshot, case-insensitive exe match, 2-sample debounce, emits
-  `GameStarted/GameStopped{game_id}`. Optional iRacing shared-memory probe.
-- E2 `wheels.rs`: polls B5 presence, emits `WheelConnected/WheelDisconnected{signature}`, with
-  startup emission for wheels already connected.
-- E3 `rules.rs`: pure functions `on_event(state, event, settings) -> Vec<Action>`. Covers manual
-  override until the game changes, no action on game exit, first-matching-wheel priority, both
-  master switches, and re-applying the calibration angle after a profile change (§4.3).
-- DoD: rule tests with scripted event sequences. Manual test: launch iRacing/LMU (or a renamed
-  dummy exe) and see the profile apply in `--mock` logs.
+**Status: DONE 2026-11-30.** All five agents are merged into `main` (263 tests pass, clippy clean).
+Agent A's real SDK path (`vrs/real.rs`) has never been run: it is verified only against a fake
+native layer and a static check of the DLL's export names. The rig checklist is in
+`docs/sdk-findings.md` §7. After spike A1 the calibration design changed (§4.3, D2), and the Lead
+updated `core/types.rs`, the settings schema (version 2, with a v1 migration), the mock, the
+backend trait and the UI Calibrations tab. `Settings::parse` now accepts a UTF-8 BOM.
 
 ### Phase 2: Integration (Lead)
 - `core/engine.rs` + `app.rs`: wire the threads and channels. Feed the selectors from the input
