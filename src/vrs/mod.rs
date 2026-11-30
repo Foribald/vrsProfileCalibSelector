@@ -5,8 +5,11 @@
 //! [`WheelbaseBackend`], so the engine and UI run against [`mock::MockBackend`].
 
 pub mod bundle;
+mod commands;
 pub mod ffi;
 pub mod mock;
+pub mod real;
+mod worker;
 
 use crossbeam_channel::{Receiver, Sender};
 
@@ -53,22 +56,24 @@ pub trait WheelbaseBackend: Send {
 /// Start the VRS worker thread. The backend is **created inside the thread** by `make_backend`,
 /// because the real SDK may be thread-affine.
 pub fn spawn_worker<F>(
-    _make_backend: F,
-    _commands: Receiver<VrsCmd>,
-    _replies: Sender<VrsReply>,
+    make_backend: F,
+    commands: Receiver<VrsCmd>,
+    replies: Sender<VrsReply>,
 ) -> std::thread::JoinHandle<()>
 where
     F: FnOnce() -> Box<dyn WheelbaseBackend> + Send + 'static,
 {
-    todo!("Agent A (A4): init retry every 10 s, reconnect, cache lists, Shutdown")
+    // While the wheel base is missing the worker retries `connect()` every 10 s.
+    worker::spawn(
+        make_backend,
+        commands,
+        replies,
+        worker::WorkerTiming::default(),
+    )
 }
 
 /// Handles `--list`, `--select <name>`, `--read-calibration`, `--apply-calibration`.
 /// Returns `Ok(true)` if a flag was handled.
 pub fn handle_cli(cli: &Cli) -> anyhow::Result<bool> {
-    if cli.list || cli.select.is_some() || cli.read_calibration || cli.apply_calibration.is_some() {
-        println!("not implemented yet (Agent A: vrs CLI)");
-        return Ok(true);
-    }
-    Ok(false)
+    commands::handle_cli(cli)
 }
