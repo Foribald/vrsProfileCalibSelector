@@ -135,6 +135,12 @@ and ASCII is all we send.
 
 ## 4. Calibration findings
 
+> **Update (2026-11-30, user decision):** the rotation angle part (4.1) was dropped from the app. A
+> calibration in the app is only "select an on-device calibration profile" (4.2). The angle facts
+> (option id 3, `GetOption`/`SetOption`, per-profile behaviour) are kept below as background only; no
+> code uses them any more, and the exports `CSharp_GetOption`, `CSharp_SetOption` and
+> `CSharp_kRotationDegrees_*` are no longer resolved.
+
 ### 4.1 Rotation angle: per profile, option id 3, degrees
 
 - Config Tool `WheelBase.RotationDegrees` is read as `GetIntOption(device, CurrentProfile.Index, 3)` and
@@ -193,7 +199,7 @@ and ASCII is all we send.
 | `centerOffset` (f32) | not accessible | per calibration profile (device) |
 | Calibration wizard | `Start/Next/Prev/Skip/Save/StopCalibration` | device |
 
-## 5. Contract changes requested (`core/types.rs`, Lead decides)
+## 5. Contract changes requested (`core/types.rs`, Lead decides; historical, the angle part was dropped later)
 
 PLAN 3.5/4.3 have calibration = `{ name, center_offset: f64, rotation_deg: f64 }`. With the real SDK:
 
@@ -225,8 +231,7 @@ pub struct CalibrationValues {
 
 ## 6. Open risks / VERIFY on the rig
 
-1. Option argument order `(dev, profile, option)` and that `UpdateSettingsSync` applies the angle live without
-   persisting it.
+1. (Dropped: the angle option is not used by the app.)
 2. `SetCurrentCalibrationProfile` takes effect immediately (maybe needs `UpdateSettingsSync`), and the
    current calibration index is still correct after a profile switch (calibrations are device-level here).
 3. The string-callback return pointer lifetime: the plan is a thread-local buffer; if the native layer frees
@@ -242,22 +247,25 @@ pub struct CalibrationValues {
 
 Code map (`src/vrs/`): `ffi.rs` = `NativeSdk` trait (raw calls, no `SaveSettingsSync` on purpose) + `SdkBackend`
 (all logic, tested with a fake `NativeSdk`); `real.rs` = `RealSdk` (`libloading`, `LoadLibraryExW` with
-`LOAD_WITH_ALTERED_SEARCH_PATH`, all 28 exports resolved at load with an error naming the missing one,
+`LOAD_WITH_ALTERED_SEARCH_PATH`, all 25 exports resolved at load with an error naming the missing one,
 string and exception callbacks registered, status/vector objects freed, callbacks wrapped in `catch_unwind`,
 the module is never unloaded); `worker.rs` = worker thread; `commands.rs` = CLI.
-Static check done (export table of the extracted DLL, never loaded): all 28 export names used by `RealSdk`
+Static check done (export table of the extracted DLL, never loaded): all 25 export names used by `RealSdk`
 exist. The argument/return *types* in `real.rs` come from the findings above and are unverified.
 
 Design decisions in `SdkBackend`:
 - `connect()`: `Initialize()` once (never repeated after success), wait 800 ms, enumerate, pick the first device
   whose `GetDeviceName(idx)` (fallback: node friendly name) contains "Wheel Base" (case-insensitive), then
   `LoadSettingsSync`. If `Initialize()` fails or no wheel base is listed, the worker retries every 10 s.
-- `list_profiles` = `LoadSettingsSync` + names + current. `list_calibration_profiles` does **not** reload (a reload
-  might drop the transient angle). A `NoDevice` status marks the backend disconnected.
+- `list_profiles` = `LoadSettingsSync` + names + current. `list_calibration_profiles` does **not** reload (the
+  settings were loaded by `connect`/`list_profiles`). When the device reports no valid current calibration profile,
+  `ProfileList::current` is `names.len()` so `current_name()` is `None`. A `NoDevice` status marks the backend
+  disconnected.
 - `apply_profile`: no-op if active; `SetCurrentProfile` (one retry after 200 ms) then `UpdateSettingsSync`.
-- `write_calibration`: validates names and the angle (UI limits 180..=2160 intersected with the SDK's
-  `kRotationDegrees_Min/Max`) before any write; selects the calibration profile only if it is not already the
-  current one; `SetOption(dev, CURRENT profile, 3, "<deg>")`; one `UpdateSettingsSync`. Never saves.
+- `apply_calibration_profile`: validates the name first (`CalibrationProfileNotFound`), no-op if already active,
+  else `SetCurrentCalibrationProfile` then `UpdateSettingsSync` (rig item 6 decides if the update is needed). Never
+  saves. The CLI `--read-calibration` and the worker's `ReadCalibration` answer with the active calibration profile
+  name from `list_calibration_profiles().current_name()`.
 
 ### Rig checklist (run on the sim rig, with the wheel base connected; start with `--read-calibration` and `--list`)
 
@@ -273,25 +281,19 @@ Note the first real run loads vendor code for the first time. Do it with the Con
    "VRS wheel base found" shows `dev`. Check that `DeviceNode.idx` is the right `dev` argument (the reference
    script uses the loop counter).
 4. **Profiles.** `--list` shows the same profile names and active one as the Config Tool.
-5. **Angle read.** `--read-calibration` shows the angle the Config Tool shows for the active profile. Confirms
-   option id 3 and the `(dev, profile, option)` argument order. A value `0` or a "Wrong option ID" error means one
-   of them is wrong.
-6. **Angle write is live and transient.** `--apply-calibration - 600`: the wheel's lock-to-lock changes
-   immediately (turn it, or watch the Config Tool after re-opening) with only `UpdateSettingsSync`. Then
-   `--select <other profile>` and back: the profile's own stored angle is back (so the override must be
-   re-applied after a profile switch, as designed). Power cycle: stored angle unchanged.
-7. **Does a reload clobber the transient angle?** After step 6, `--list` (it runs `LoadSettingsSync`) and then
-   `--read-calibration`: does the angle still read 600 and is the wheel still at 600? If a reload resets it,
-   the worker's profile refresh (after `ApplyProfile` only) is fine, but a UI "Refresh" would drop the angle
-   and the engine must re-apply it.
-8. **Calibration profile selection.** `--apply-calibration "<name>" -`, then `--read-calibration` shows that
+5. **Calibration profiles.** `--list` shows the same calibration profile names and active one as the Config Tool.
+   `--read-calibration` prints the active one.
+6. **Calibration profile selection.** `--apply-calibration "<name>"`, then `--read-calibration` shows that
    name, and the steering center is actually the one stored in it (center the wheel to the rim and compare
-   with the Config Tool). If the selection only sticks after `UpdateSettingsSync`, it already is called;
-   if it does not stick at all, check whether `SaveSettingsSync` is needed (we do not call it).
-9. **Calibration profile index after a profile switch.** The current calibration profile stays the same
-   after `--select` (they are device-level). If it changes, the app must re-select it.
+   with the Config Tool). Check whether the selection sticks and takes effect with only the
+   `SetCurrentCalibrationProfile` + `UpdateSettingsSync` we do. If it does not stick, check whether
+   `SaveSettingsSync` is needed (we never call it). If it works without the `UpdateSettingsSync`, drop that call.
+7. **Selecting the same one twice** is a no-op and leaves everything as is; an unknown name is rejected before
+   anything is written.
+8. **Calibration profile after a profile switch.** The current calibration profile stays the same after
+   `--select <other profile>` (they are device-level). If it changes, the app must re-select it.
+9. **Does a `LoadSettingsSync` (`--list`, the worker's Refresh) change the active calibration profile?** It
+   should not.
 10. **Unplug test.** Run the GUI/worker, unplug USB: the next command reports "wheel base not connected" and the
     worker retries every 10 s; replug and it reconnects (check that a second `Initialize()` is NOT needed; if
     the device list stays empty after replug, `Initialize()` may have to be repeated, change `connect()`).
-11. **Optional:** log `GetSupportedOptions` keys once to confirm option 3 exists (not implemented, needs the
-    `SupportedOptions` iterator exports).

@@ -15,9 +15,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::types::{Calibration, DeviceSignature, ROTATION_DEG_MAX, ROTATION_DEG_MIN};
+use super::types::{Calibration, DeviceSignature};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// WinMM exposes at most 32 buttons per joystick.
 pub const MAX_BUTTON: u8 = 32;
@@ -96,8 +96,6 @@ pub struct General {
     pub speak: bool,
     /// Override for the DirectForce Config Tool path (SDK source). `None` = default location.
     pub config_tool_exe: Option<String>,
-    /// Re-apply the active calibration's angle after each profile change (PLAN §4.3).
-    pub calibration_overrides_profile_angle: bool,
 }
 
 impl Default for General {
@@ -107,7 +105,6 @@ impl Default for General {
             selection_timeout_ms: 5000,
             speak: false,
             config_tool_exe: None,
-            calibration_overrides_profile_angle: true,
         }
     }
 }
@@ -259,21 +256,31 @@ fn migrate(doc: &mut Value) -> Result<(), SettingsError> {
     }
     // v0 -> v1: the field itself was introduced; the layout is otherwise identical.
     // v1 -> v2: calibrations lost `center_offset` (the SDK cannot set a numeric center, see
-    // docs/sdk-findings.md) and gained `calibration_profile`; `rotation_deg` became whole degrees.
-    if version < 2
-        && let Some(cals) = obj.get_mut("calibrations").and_then(Value::as_array_mut)
-    {
-        for cal in cals.iter_mut().filter_map(Value::as_object_mut) {
-            cal.remove("center_offset");
-            let deg = cal.get("rotation_deg").and_then(Value::as_f64).map(|d| {
-                d.round()
-                    .clamp(f64::from(ROTATION_DEG_MIN), f64::from(ROTATION_DEG_MAX))
-                    as u64
-            });
-            match deg {
-                Some(d) => cal.insert("rotation_deg".into(), d.into()),
-                None => cal.remove("rotation_deg"),
-            };
+    // docs/sdk-findings.md) and gained `calibration_profile`.
+    // v2 -> v3: the rotation angle is not managed by the app any more. A calibration is just
+    // `{ name, calibration_profile }`; a missing `calibration_profile` defaults to the calibration's
+    // name (best guess; the UI warns about names that are not on the device).
+    // `general.calibration_overrides_profile_angle` is gone too.
+    if version < 3 {
+        if let Some(cals) = obj.get_mut("calibrations").and_then(Value::as_array_mut) {
+            for cal in cals.iter_mut().filter_map(Value::as_object_mut) {
+                cal.remove("center_offset");
+                cal.remove("rotation_deg");
+                let has_profile = cal
+                    .get("calibration_profile")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| !p.trim().is_empty());
+                if !has_profile {
+                    let name = cal
+                        .get("name")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new()));
+                    cal.insert("calibration_profile".into(), name);
+                }
+            }
+        }
+        if let Some(general) = obj.get_mut("general").and_then(Value::as_object_mut) {
+            general.remove("calibration_overrides_profile_angle");
         }
     }
     obj.insert("schema_version".into(), CURRENT_SCHEMA_VERSION.into());
@@ -373,26 +380,13 @@ impl Settings {
             } else if !seen.insert(c.name.as_str()) {
                 problems.push(format!("duplicate calibration name '{}'", c.name));
             }
-            if let Some(deg) = c.values.rotation_deg
-                && !(ROTATION_DEG_MIN..=ROTATION_DEG_MAX).contains(&deg)
-            {
-                problems.push(format!(
-                    "calibration '{}': rotation_deg must be {ROTATION_DEG_MIN}..={ROTATION_DEG_MAX} (got {deg})",
-                    c.name
-                ));
-            }
-            if c.values
-                .calibration_profile
-                .as_deref()
-                .is_some_and(|p| p.trim().is_empty())
-            {
+            if c.calibration_profile.trim().is_empty() {
                 problems.push(format!(
                     "calibration '{}' has an empty calibration_profile",
                     c.name
                 ));
             }
         }
-
         if problems.is_empty() {
             Ok(())
         } else {
@@ -485,9 +479,9 @@ mod tests {
 
     /// The example document from docs/PLAN.md §3.8.
     const PLAN_EXAMPLE: &str = r#"{
-      "schema_version": 2,
+      "schema_version": 3,
       "general": { "autostart": true, "selection_timeout_ms": 5000, "speak": false,
-                   "config_tool_exe": null, "calibration_overrides_profile_angle": true },
+                   "config_tool_exe": null },
       "overlay": { "monitor": 0, "anchor": "top_left", "offset": [40, 40],
                    "font_px": 28, "opacity": 0.85 },
       "devices": [ { "vid": "1FC9", "pid": "8253", "name": "Ascher F28-SC", "serial": null, "visible": true } ],
@@ -503,8 +497,8 @@ mod tests {
                         "rules": [ { "enabled": true, "game_id": "iracing", "profile": "iRacing GT3" } ] },
       "auto_calibration": { "enabled": true,
                             "rules": [ { "enabled": true, "wheel": { "vid": "1FC9", "pid": "8253" }, "calibration": "F28 rim" } ] },
-      "calibrations": [ { "name": "F28 rim",     "calibration_profile": "F28 rim",     "rotation_deg": 540 },
-                        { "name": "Formula rim", "calibration_profile": "Formula rim", "rotation_deg": 360 } ]
+      "calibrations": [ { "name": "F28 rim",     "calibration_profile": "F28 rim" },
+                        { "name": "Formula rim", "calibration_profile": "Formula rim" } ]
     }"#;
 
     fn sample() -> Settings {
@@ -514,10 +508,7 @@ mod tests {
         s.profile_list = vec!["A".into(), "B".into()];
         s.calibrations.push(Calibration {
             name: "Rim".into(),
-            values: super::super::types::CalibrationValues {
-                calibration_profile: Some("Rim A".into()),
-                rotation_deg: Some(540),
-            },
+            calibration_profile: "Rim A".into(),
         });
         s.bindings.push(Binding {
             action: BindingAction::Profile,
@@ -545,11 +536,8 @@ mod tests {
         s.validate().unwrap();
         assert_eq!(s.bindings.len(), 2);
         assert_eq!(s.bindings[0].device.vid_u16(), Some(0x1FC9));
-        assert_eq!(
-            s.calibrations[1].values.calibration_profile.as_deref(),
-            Some("Formula rim")
-        );
-        assert_eq!(s.calibrations[1].values.rotation_deg, Some(360));
+        assert_eq!(s.calibrations[1].calibration_profile, "Formula rim");
+        assert_eq!(s.schema_version, 3);
         assert!(s.auto_calibration.enabled);
     }
 
@@ -570,27 +558,53 @@ mod tests {
     }
 
     #[test]
-    fn v1_calibrations_are_migrated_to_v2() {
+    fn v1_calibrations_are_migrated() {
         let v1 = r#"{ "schema_version": 1, "calibrations": [
             { "name": "A", "center_offset": 1234.5, "rotation_deg": 540.0 },
             { "name": "B", "center_offset": 0.0,    "rotation_deg": 99999.4 },
             { "name": "C", "center_offset": 7.0 } ] }"#;
         let s = Settings::parse(v1).unwrap();
         assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
-        let deg: Vec<_> = s
+        // No calibration profile existed: the best guess is the calibration's own name.
+        let got: Vec<_> = s
             .calibrations
             .iter()
-            .map(|c| c.values.rotation_deg)
+            .map(|c| (c.name.as_str(), c.calibration_profile.as_str()))
             .collect();
-        assert_eq!(deg, vec![Some(540), Some(ROTATION_DEG_MAX), None]);
-        assert!(
-            s.calibrations
-                .iter()
-                .all(|c| c.values.calibration_profile.is_none())
-        );
+        assert_eq!(got, vec![("A", "A"), ("B", "B"), ("C", "C")]);
         s.validate().unwrap();
-        // The migrated document is stable.
+        // The migrated document is stable and has no angle/center fields left.
         assert_eq!(Settings::parse(&s.to_json()).unwrap(), s);
+        let json = s.to_json();
+        assert!(!json.contains("rotation_deg") && !json.contains("center_offset"));
+    }
+
+    #[test]
+    fn v2_calibrations_are_migrated() {
+        let v2 = r#"{ "schema_version": 2,
+            "general": { "speak": true, "calibration_overrides_profile_angle": false },
+            "calibrations": [
+              { "name": "F28", "calibration_profile": "F28 centered", "rotation_deg": 540 },
+              { "name": "Angle only", "rotation_deg": 360 },
+              { "name": "Blank", "calibration_profile": "  " } ] }"#;
+        let s = Settings::parse(v2).unwrap();
+        assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(s.general.speak, "other general settings survive");
+        let got: Vec<_> = s
+            .calibrations
+            .iter()
+            .map(|c| (c.name.as_str(), c.calibration_profile.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("F28", "F28 centered"),
+                ("Angle only", "Angle only"),
+                ("Blank", "Blank")
+            ]
+        );
+        let json = s.to_json();
+        assert!(!json.contains("rotation_deg") && !json.contains("overrides_profile_angle"));
     }
 
     #[test]
@@ -602,12 +616,11 @@ mod tests {
     #[test]
     fn validate_checks_calibration_values() {
         let mut s = sample();
-        s.calibrations[0].values.rotation_deg = Some(50);
-        s.calibrations[0].values.calibration_profile = Some("  ".into());
+        s.calibrations[0].calibration_profile = "  ".into();
         let SettingsError::Invalid(p) = s.validate().unwrap_err() else {
             panic!("expected Invalid")
         };
-        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(p.len(), 1, "{p:?}");
     }
 
     #[test]

@@ -8,23 +8,19 @@
 //!   and implements [`WheelbaseBackend`].
 //!
 //! `NativeSdk` deliberately has **no `SaveSettingsSync`**: the app must never persist anything to
-//! the wheel base (the angle override is transient, PLAN §4.3).
+//! the wheel base.
 //!
-//! VERIFY on the rig (collected in the checklist in `docs/sdk-findings.md`): option id/arg order,
-//! whether `UpdateSettingsSync` alone applies the angle live, calibration profile read-back after
-//! `SetCurrentCalibrationProfile`, whether `LoadSettingsSync` clobbers a transient angle.
+//! VERIFY on the rig (collected in the checklist in `docs/sdk-findings.md`): whether
+//! `SetCurrentCalibrationProfile` takes effect without `UpdateSettingsSync` (we call it anyway) and
+//! the calibration profile read-back afterwards.
 
 use std::{thread, time::Duration};
 
 use super::{VrsError, WheelbaseBackend};
-use crate::core::types::{CalibrationValues, ProfileList, ROTATION_DEG_MAX, ROTATION_DEG_MIN};
+use crate::core::types::ProfileList;
 
 /// Only the wheel base is addressed (decision D4). Matched case-insensitively as a substring.
 pub const WHEEL_BASE_NAME: &str = "Wheel Base";
-
-/// Per-profile option id of the rotation angle (whole degrees, lock to lock).
-/// VERIFY: argument order `(dev, profile, option)`.
-pub const OPTION_ROTATION_DEGREES: u32 = 3;
 
 /// `OperationStatusCode` values of the SDK.
 pub mod status {
@@ -80,20 +76,10 @@ pub trait NativeSdk: Send {
     fn profile_name(&mut self, dev: u32, idx: u32) -> Result<String, String>;
     fn current_profile(&mut self, dev: u32) -> Result<i32, String>;
     fn set_current_profile(&mut self, dev: u32, idx: u32) -> Result<bool, String>;
-    fn get_option(&mut self, dev: u32, profile: u32, option: u32) -> Result<String, String>;
-    fn set_option(
-        &mut self,
-        dev: u32,
-        profile: u32,
-        option: u32,
-        value: &str,
-    ) -> Result<bool, String>;
     fn calibration_profiles_number(&mut self, dev: u32) -> Result<i32, String>;
     fn calibration_profile_name(&mut self, dev: u32, idx: u32) -> Result<String, String>;
     fn current_calibration_profile(&mut self, dev: u32) -> Result<i32, String>;
     fn set_current_calibration_profile(&mut self, dev: u32, idx: u32) -> Result<bool, String>;
-    /// `kRotationDegrees_Min/Max` of the SDK.
-    fn rotation_limits(&mut self) -> Result<(i32, i32), String>;
 }
 
 /// Delays used by [`SdkBackend`]; injectable so tests do not sleep.
@@ -208,8 +194,9 @@ impl SdkBackend {
         })
     }
 
-    /// The calibration profile list plus whether the device reports a valid current selection.
-    fn read_calibration_profiles(&mut self, dev: u32) -> Result<(ProfileList, bool), VrsError> {
+    /// The calibration profile list. When the device reports no valid current selection,
+    /// `current` is `names.len()` (out of range), so `current_name()` is `None`.
+    fn read_calibration_profiles(&mut self, dev: u32) -> Result<ProfileList, VrsError> {
         let n = self
             .sdk
             .calibration_profiles_number(dev)
@@ -226,42 +213,11 @@ impl SdkBackend {
             .sdk
             .current_calibration_profile(dev)
             .map_err(|e| Self::sdk_err("GetCurrentCalibrationProfile", e))?;
-        // No calibration profile selected (or none stored) is not an error: report index 0 with
-        // `valid == false`.
-        let valid_cur = usize::try_from(cur).ok().filter(|&i| i < names.len());
-        Ok((
-            ProfileList {
-                current: valid_cur.unwrap_or(0),
-                names,
-            },
-            valid_cur.is_some(),
-        ))
-    }
-
-    /// Index of the current (wheel base) profile, the one whose angle option we read/write.
-    fn current_profile_index(&mut self, dev: u32) -> Result<u32, VrsError> {
-        let profile = self
-            .sdk
-            .current_profile(dev)
-            .map_err(|e| Self::sdk_err("GetCurrentProfile", e))?;
-        u32::try_from(profile)
-            .map_err(|_| VrsError::Sdk(format!("current profile index {profile} is negative")))
-    }
-
-    /// Angle limits: the app's UI limits intersected with the SDK's own range.
-    fn angle_limits(&mut self) -> Result<(u16, u16), VrsError> {
-        let (sdk_min, sdk_max) = self
-            .sdk
-            .rotation_limits()
-            .map_err(|e| Self::sdk_err("kRotationDegrees", e))?;
-        let min = i32::from(ROTATION_DEG_MIN).max(sdk_min);
-        let max = i32::from(ROTATION_DEG_MAX).min(sdk_max);
-        if min > max {
-            return Err(VrsError::Sdk(format!(
-                "unusable SDK rotation range {sdk_min}..={sdk_max}"
-            )));
-        }
-        Ok((min as u16, max as u16))
+        let current = usize::try_from(cur)
+            .ok()
+            .filter(|&i| i < names.len())
+            .unwrap_or(names.len());
+        Ok(ProfileList { current, names })
     }
 }
 
@@ -355,94 +311,40 @@ impl WheelbaseBackend for SdkBackend {
 
     fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
         let dev = self.dev()?;
-        // No LoadSettingsSync here: `connect`/`list_profiles` already loaded, and reloading could
-        // discard a transient angle written by `write_calibration` (VERIFY on the rig).
-        Ok(self.read_calibration_profiles(dev)?.0)
+        // No LoadSettingsSync here: `connect`/`list_profiles` already loaded the settings.
+        self.read_calibration_profiles(dev)
     }
 
-    fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError> {
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
         let dev = self.dev()?;
-        let (cals, has_current) = self.read_calibration_profiles(dev)?;
-        let profile = self.current_profile_index(dev)?;
-        let text = self
-            .sdk
-            .get_option(dev, profile, OPTION_ROTATION_DEGREES)
-            .map_err(|e| Self::sdk_err("GetOption(rotation)", e))?;
-        let deg = text.trim().parse::<u16>().map_err(|_| {
-            VrsError::Sdk(format!(
-                "rotation angle '{text}' is not a whole number of degrees"
-            ))
-        })?;
-        Ok(CalibrationValues {
-            calibration_profile: cals
-                .current_name()
-                .filter(|_| has_current)
-                .map(str::to_string),
-            rotation_deg: Some(deg),
-        })
-    }
-
-    fn write_calibration(&mut self, values: &CalibrationValues) -> Result<(), VrsError> {
-        let dev = self.dev()?;
-
-        // Validate everything before the first write so a bad value never half-applies.
-        // `target` = (index to select, already the active one).
-        let target = match &values.calibration_profile {
-            Some(name) => {
-                let (cals, has_current) = self.read_calibration_profiles(dev)?;
-                let idx = cals
-                    .names
-                    .iter()
-                    .position(|n| n == name)
-                    .ok_or_else(|| VrsError::CalibrationProfileNotFound(name.clone()))?;
-                Some((idx, has_current && idx == cals.current))
-            }
-            None => None,
-        };
-        if let Some(deg) = values.rotation_deg {
-            let (min, max) = self.angle_limits()?;
-            if !(min..=max).contains(&deg) {
-                return Err(VrsError::Sdk(format!(
-                    "rotation angle {deg} is outside the supported range {min}..={max}"
-                )));
-            }
-        }
-        if target.is_none() && values.rotation_deg.is_none() {
+        // Validate before writing anything.
+        let cals = self.read_calibration_profiles(dev)?;
+        let idx = cals
+            .names
+            .iter()
+            .position(|n| n == name)
+            .ok_or_else(|| VrsError::CalibrationProfileNotFound(name.to_string()))?;
+        if idx == cals.current {
             return Ok(());
         }
-
-        if let Some((idx, false)) = target {
-            let ok = self
-                .sdk
-                .set_current_calibration_profile(dev, idx as u32)
-                .map_err(|e| Self::sdk_err("SetCurrentCalibrationProfile", e))?;
-            if !ok {
-                return Err(VrsError::Sdk(format!(
-                    "SetCurrentCalibrationProfile({idx}) was refused"
-                )));
-            }
+        let ok = self
+            .sdk
+            .set_current_calibration_profile(dev, idx as u32)
+            .map_err(|e| Self::sdk_err("SetCurrentCalibrationProfile", e))?;
+        if !ok {
+            return Err(VrsError::Sdk(format!(
+                "SetCurrentCalibrationProfile({idx}) was refused"
+            )));
         }
-        if let Some(deg) = values.rotation_deg {
-            // The angle is a per-profile option: write it into the CURRENT profile. Not saved
-            // (no SaveSettingsSync), so the stored profile angle stays untouched.
-            let profile = self.current_profile_index(dev)?;
-            let ok = self
-                .sdk
-                .set_option(dev, profile, OPTION_ROTATION_DEGREES, &deg.to_string())
-                .map_err(|e| Self::sdk_err("SetOption(rotation)", e))?;
-            if !ok {
-                return Err(VrsError::Sdk(format!(
-                    "SetOption(rotation = {deg}) was refused"
-                )));
-            }
-        }
+        // VERIFY on the rig: the Config Tool only calls UpdateSettingsSync from its update timer,
+        // so this may be redundant. It is harmless and makes the selection take effect for sure.
         self.update(dev)
     }
 }
 
 #[cfg(test)]
 pub(crate) mod fake {
-    //! A scripted `NativeSdk` for tests. Models the SDK semantics we rely on: per-profile angle,
+    //! A scripted `NativeSdk` for tests. Models the SDK semantics we rely on:
     //! device-level calibration profiles.
 
     use std::sync::{Arc, Mutex};
@@ -454,19 +356,15 @@ pub(crate) mod fake {
         pub init_ok: bool,
         pub init_calls: u32,
         pub devices: Vec<(u32, String)>,
-        pub profiles: Vec<(String, u16)>,
+        pub profiles: Vec<String>,
         pub current: i32,
         pub calibrations: Vec<String>,
         pub current_cal: i32,
         /// Number of upcoming `set_current_profile` calls that return false.
         pub set_profile_failures: u32,
         pub set_calibration_ok: bool,
-        pub set_option_ok: bool,
         pub update_code: i32,
         pub load_code: i32,
-        pub limits: (i32, i32),
-        /// Pending exception to raise from the next `get_option`.
-        pub option_exception: Option<String>,
         /// Chronological log of mutating/IO calls.
         pub log: Vec<String>,
     }
@@ -482,15 +380,9 @@ pub(crate) mod fake {
                     (0, "DirectForce Pedals".into()),
                     (1, "DirectForce Wheel Base".into()),
                 ],
-                profiles: vec![
-                    ("GT3".into(), 540),
-                    ("Formula".into(), 360),
-                    ("Rally".into(), 720),
-                ],
+                profiles: vec!["GT3".into(), "Formula".into(), "Rally".into()],
                 calibrations: vec!["F28 rim".into(), "GT rim".into()],
                 set_calibration_ok: true,
-                set_option_ok: true,
-                limits: (90, 2520),
                 ..FakeState::default()
             })))
         }
@@ -548,7 +440,7 @@ pub(crate) mod fake {
             Ok(self.state().profiles.len() as i32)
         }
         fn profile_name(&mut self, _dev: u32, idx: u32) -> Result<String, String> {
-            Ok(self.state().profiles[idx as usize].0.clone())
+            Ok(self.state().profiles[idx as usize].clone())
         }
         fn current_profile(&mut self, _dev: u32) -> Result<i32, String> {
             Ok(self.state().current)
@@ -561,30 +453,6 @@ pub(crate) mod fake {
                 return Ok(false);
             }
             s.current = idx as i32;
-            Ok(true)
-        }
-        fn get_option(&mut self, _dev: u32, profile: u32, option: u32) -> Result<String, String> {
-            let mut s = self.state();
-            if let Some(e) = s.option_exception.take() {
-                return Err(e);
-            }
-            assert_eq!(option, OPTION_ROTATION_DEGREES);
-            Ok(s.profiles[profile as usize].1.to_string())
-        }
-        fn set_option(
-            &mut self,
-            _dev: u32,
-            profile: u32,
-            option: u32,
-            value: &str,
-        ) -> Result<bool, String> {
-            let mut s = self.state();
-            s.log
-                .push(format!("set_option({profile},{option},{value})"));
-            if !s.set_option_ok {
-                return Ok(false);
-            }
-            s.profiles[profile as usize].1 = value.parse().map_err(|_| "bad value")?;
             Ok(true)
         }
         fn calibration_profiles_number(&mut self, _dev: u32) -> Result<i32, String> {
@@ -604,9 +472,6 @@ pub(crate) mod fake {
             }
             s.current_cal = idx as i32;
             Ok(true)
-        }
-        fn rotation_limits(&mut self) -> Result<(i32, i32), String> {
-            Ok(self.state().limits)
         }
     }
 
@@ -630,13 +495,6 @@ mod tests {
         let mut b = backend(&fake);
         b.connect().unwrap();
         (fake, b)
-    }
-
-    fn cal(profile: Option<&str>, deg: Option<u16>) -> CalibrationValues {
-        CalibrationValues {
-            calibration_profile: profile.map(str::to_string),
-            rotation_deg: deg,
-        }
     }
 
     #[test]
@@ -795,127 +653,67 @@ mod tests {
         let list = b.list_calibration_profiles().unwrap();
         assert!(list.names.is_empty());
         assert_eq!(list.current_name(), None);
-        assert_eq!(b.read_calibration().unwrap().calibration_profile, None);
+        fake.state().calibrations = vec!["A".into(), "B".into()];
+        assert_eq!(b.list_calibration_profiles().unwrap().current_name(), None);
     }
 
     #[test]
-    fn read_calibration_returns_profile_and_current_profile_angle() {
-        let (fake, mut b) = connected();
-        fake.state().current = 1;
-        fake.state().current_cal = 1;
-        assert_eq!(
-            b.read_calibration().unwrap(),
-            cal(Some("GT rim"), Some(360))
-        );
-    }
-
-    #[test]
-    fn read_calibration_surfaces_sdk_exception() {
-        let (fake, mut b) = connected();
-        fake.state().option_exception = Some("Wrong option ID".into());
-        match b.read_calibration() {
-            Err(VrsError::Sdk(m)) => assert!(m.contains("Wrong option ID"), "{m}"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn write_calibration_selects_profile_and_sets_current_profile_angle() {
-        let (fake, mut b) = connected();
-        fake.state().current = 2; // Rally
-        fake.state().log.clear();
-        b.write_calibration(&cal(Some("GT rim"), Some(900)))
-            .unwrap();
-        let s = fake.state();
-        assert_eq!(s.current_cal, 1);
-        assert_eq!(s.profiles[2].1, 900, "written into the CURRENT profile");
-        assert_eq!(s.profiles[0].1, 540);
-        assert_eq!(
-            s.log,
-            ["set_calibration(1)", "set_option(2,3,900)", "update(1)"]
-        );
-    }
-
-    #[test]
-    fn write_calibration_skips_reselecting_the_active_profile() {
+    fn apply_calibration_profile_selects_and_updates() {
         let (fake, mut b) = connected();
         fake.state().log.clear();
-        b.write_calibration(&cal(Some("F28 rim"), None)).unwrap();
-        assert_eq!(fake.state().log, ["update(1)"]);
+        b.apply_calibration_profile("GT rim").unwrap();
+        assert_eq!(fake.state().current_cal, 1);
+        assert_eq!(fake.state().log, ["set_calibration(1)", "update(1)"]);
+        let list = b.list_calibration_profiles().unwrap();
+        assert_eq!(list.current_name(), Some("GT rim"));
     }
 
     #[test]
-    fn write_calibration_none_none_is_a_noop() {
+    fn apply_active_calibration_profile_writes_nothing() {
         let (fake, mut b) = connected();
         fake.state().log.clear();
-        b.write_calibration(&cal(None, None)).unwrap();
+        b.apply_calibration_profile("F28 rim").unwrap();
         assert!(fake.state().log.is_empty());
     }
 
     #[test]
-    fn write_calibration_validates_before_writing() {
+    fn apply_unknown_calibration_profile_is_not_found_and_writes_nothing() {
         let (fake, mut b) = connected();
         fake.state().log.clear();
         assert!(matches!(
-            b.write_calibration(&cal(Some("Nope"), Some(540))),
+            b.apply_calibration_profile("Nope"),
             Err(VrsError::CalibrationProfileNotFound(_))
         ));
-        assert!(matches!(
-            b.write_calibration(&cal(Some("GT rim"), Some(100))),
-            Err(VrsError::Sdk(_))
-        ));
-        assert!(matches!(
-            b.write_calibration(&cal(Some("GT rim"), Some(3000))),
-            Err(VrsError::Sdk(_))
-        ));
-        assert!(fake.state().log.is_empty(), "nothing was written");
+        assert!(fake.state().log.is_empty());
         assert_eq!(fake.state().current_cal, 0);
     }
 
     #[test]
-    fn write_calibration_angle_limits_are_inclusive_and_respect_sdk_range() {
+    fn apply_calibration_profile_never_reloads_or_changes_the_profile() {
         let (fake, mut b) = connected();
-        b.write_calibration(&cal(None, Some(ROTATION_DEG_MIN)))
-            .unwrap();
-        b.write_calibration(&cal(None, Some(ROTATION_DEG_MAX)))
-            .unwrap();
-        fake.state().limits = (90, 1000); // SDK narrower than the UI range
-        assert!(b.write_calibration(&cal(None, Some(1500))).is_err());
-        b.write_calibration(&cal(None, Some(1000))).unwrap();
-    }
-
-    #[test]
-    fn write_calibration_never_reloads() {
-        let (fake, mut b) = connected();
+        fake.state().current = 2;
         fake.state().log.clear();
-        b.write_calibration(&cal(Some("GT rim"), Some(500)))
-            .unwrap();
+        b.apply_calibration_profile("GT rim").unwrap();
         assert!(!fake.state().log.iter().any(|l| l.starts_with("load")));
+        assert_eq!(fake.state().current, 2);
     }
 
     #[test]
-    fn write_calibration_refusals_are_errors() {
+    fn apply_calibration_profile_refusals_are_errors() {
         let (fake, mut b) = connected();
         fake.state().set_calibration_ok = false;
-        assert!(b.write_calibration(&cal(Some("GT rim"), None)).is_err());
+        assert!(b.apply_calibration_profile("GT rim").is_err());
         fake.state().set_calibration_ok = true;
-        fake.state().set_option_ok = false;
-        assert!(b.write_calibration(&cal(None, Some(500))).is_err());
-        fake.state().set_option_ok = true;
         fake.state().update_code = status::ERROR;
-        assert!(b.write_calibration(&cal(None, Some(500))).is_err());
+        assert!(b.apply_calibration_profile("GT rim").is_err());
     }
 
     #[test]
-    fn profile_switch_overwrites_angle_but_not_calibration_profile() {
-        // Mirrors the mock's behaviour: the angle is per profile, the calibration profile is not.
-        let (_fake, mut b) = connected();
-        b.write_calibration(&cal(Some("GT rim"), Some(1234)))
-            .unwrap();
-        b.apply_profile("Rally").unwrap();
-        let after = b.read_calibration().unwrap();
-        assert_eq!(after.rotation_deg, Some(720));
-        assert_eq!(after.calibration_profile.as_deref(), Some("GT rim"));
+    fn selecting_when_none_is_active_does_not_assume_index_zero() {
+        let (fake, mut b) = connected();
+        fake.state().current_cal = -1;
+        b.apply_calibration_profile("F28 rim").unwrap();
+        assert_eq!(fake.state().current_cal, 0);
     }
 
     #[test]
@@ -926,9 +724,8 @@ mod tests {
             b.apply_profile("GT3"),
             Err(VrsError::NotConnected)
         ));
-        assert!(matches!(b.read_calibration(), Err(VrsError::NotConnected)));
         assert!(matches!(
-            b.write_calibration(&cal(None, Some(500))),
+            b.apply_calibration_profile("GT rim"),
             Err(VrsError::NotConnected)
         ));
     }

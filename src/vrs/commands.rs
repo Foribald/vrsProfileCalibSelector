@@ -15,11 +15,7 @@ use anyhow::{Context, Result, bail};
 use super::{WheelbaseBackend, bundle, ffi::SdkBackend, mock::MockBackend, real::RealSdk};
 use crate::{
     cli::Cli,
-    core::{
-        paths,
-        settings::Settings,
-        types::{CalibrationValues, ProfileList, ROTATION_DEG_MAX, ROTATION_DEG_MIN},
-    },
+    core::{paths, settings::Settings, types::ProfileList},
 };
 
 fn wants_vrs(cli: &Cli) -> bool {
@@ -31,13 +27,6 @@ pub fn handle_cli(cli: &Cli) -> Result<bool> {
     if !wants_vrs(cli) {
         return Ok(false);
     }
-    // Validate the arguments before touching any hardware.
-    let apply = cli
-        .apply_calibration
-        .as_deref()
-        .map(parse_apply_calibration)
-        .transpose()?;
-
     let mut backend: Box<dyn WheelbaseBackend> = if cli.mock {
         Box::new(MockBackend::default())
     } else {
@@ -49,7 +38,7 @@ pub fn handle_cli(cli: &Cli) -> Result<bool> {
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    run(cli, apply, backend.as_mut(), &mut out)?;
+    run(cli, backend.as_mut(), &mut out)?;
     Ok(true)
 }
 
@@ -96,49 +85,16 @@ pub fn real_backend_from(exe: &std::path::Path) -> Result<SdkBackend> {
     Ok(SdkBackend::new(Box::new(sdk)))
 }
 
-/// `[profile, angle]` of `--apply-calibration`; `-` means "leave unchanged".
-fn parse_apply_calibration(args: &[String]) -> Result<CalibrationValues> {
-    let [profile, angle] = args else {
-        bail!("--apply-calibration needs <CALIBRATION_PROFILE|-> <ANGLE|->");
-    };
-    let rotation_deg = if angle == "-" {
-        None
-    } else {
-        let deg: u16 = angle
-            .trim()
-            .parse()
-            .with_context(|| format!("'{angle}' is not a whole number of degrees"))?;
-        if !(ROTATION_DEG_MIN..=ROTATION_DEG_MAX).contains(&deg) {
-            bail!("angle {deg} is outside {ROTATION_DEG_MIN}..={ROTATION_DEG_MAX} degrees");
-        }
-        Some(deg)
-    };
-    let calibration_profile = (profile != "-").then(|| profile.clone());
-    if calibration_profile.is_none() && rotation_deg.is_none() {
-        bail!("--apply-calibration: give a calibration profile and/or an angle (both are '-')");
-    }
-    Ok(CalibrationValues {
-        calibration_profile,
-        rotation_deg,
-    })
-}
-
 /// Execute the requested commands: changes first (`--select`, `--apply-calibration`), then the
 /// read-only output (`--list`, `--read-calibration`), so the output shows the result.
-fn run(
-    cli: &Cli,
-    apply: Option<CalibrationValues>,
-    backend: &mut dyn WheelbaseBackend,
-    out: &mut dyn Write,
-) -> Result<()> {
+fn run(cli: &Cli, backend: &mut dyn WheelbaseBackend, out: &mut dyn Write) -> Result<()> {
     if let Some(name) = &cli.select {
         backend.apply_profile(name)?;
         writeln!(out, "Profile '{name}' is now active.")?;
     }
-    if let Some(values) = &apply {
-        backend.write_calibration(values)?;
-        writeln!(out, "Calibration applied.")?;
-        print_calibration(backend, out)?;
+    if let Some(name) = &cli.apply_calibration {
+        backend.apply_calibration_profile(name)?;
+        writeln!(out, "Calibration profile '{name}' is now active.")?;
     }
     if cli.list {
         writeln!(out, "Profiles:")?;
@@ -164,18 +120,12 @@ fn print_list(list: &ProfileList, out: &mut dyn Write) -> Result<()> {
 }
 
 fn print_calibration(backend: &mut dyn WheelbaseBackend, out: &mut dyn Write) -> Result<()> {
-    let v = backend.read_calibration()?;
+    let cals = backend.list_calibration_profiles()?;
     writeln!(
         out,
         "Calibration profile: {}",
-        v.calibration_profile
-            .as_deref()
-            .unwrap_or("(none selected)")
+        cals.current_name().unwrap_or("(none selected)")
     )?;
-    match v.rotation_deg {
-        Some(deg) => writeln!(out, "Rotation angle: {deg} degrees")?,
-        None => writeln!(out, "Rotation angle: (unknown)")?,
-    }
     Ok(())
 }
 
@@ -189,15 +139,10 @@ mod tests {
         let mut full = vec!["app", "--mock"];
         full.extend_from_slice(args);
         let cli = Cli::parse_from(full);
-        let apply = cli
-            .apply_calibration
-            .as_deref()
-            .map(parse_apply_calibration)
-            .transpose()?;
         let mut backend = MockBackend::default();
         backend.connect().unwrap();
         let mut out = Vec::new();
-        run(&cli, apply, &mut backend, &mut out)?;
+        run(&cli, &mut backend, &mut out)?;
         Ok(String::from_utf8(out).unwrap())
     }
 
@@ -228,48 +173,25 @@ mod tests {
     }
 
     #[test]
-    fn read_calibration_prints_profile_and_angle() {
+    fn read_calibration_prints_the_active_calibration_profile() {
         let out = run_args(&["--read-calibration"]).unwrap();
-        assert!(out.contains("Calibration profile: F28 rim"), "{out}");
-        assert!(out.contains("Rotation angle: 540 degrees"), "{out}");
-    }
-
-    #[test]
-    fn apply_calibration_sets_both_and_reads_back() {
-        let out = run_args(&["--apply-calibration", "GT rim", "720"]).unwrap();
-        assert!(out.contains("Calibration profile: GT rim"), "{out}");
-        assert!(out.contains("Rotation angle: 720 degrees"), "{out}");
-    }
-
-    #[test]
-    fn apply_calibration_dash_leaves_a_field_unchanged() {
-        let out = run_args(&["--apply-calibration", "-", "900"]).unwrap();
-        assert!(out.contains("Calibration profile: F28 rim"), "{out}");
-        assert!(out.contains("900 degrees"), "{out}");
-        let out = run_args(&["--apply-calibration", "GT rim", "-"]).unwrap();
-        assert!(
-            out.contains("GT rim") && out.contains("540 degrees"),
-            "{out}"
+        assert_eq!(
+            out,
+            "Calibration profile: F28 rim
+"
         );
     }
 
     #[test]
-    fn apply_calibration_rejects_bad_arguments_before_any_work() {
-        for (args, needle) in [
-            (["GT rim", "abc"], "not a whole number"),
-            (["GT rim", "100"], "outside"),
-            (["GT rim", "5000"], "outside"),
-            (["-", "-"], "both are '-'"),
-        ] {
-            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            let err = parse_apply_calibration(&args).unwrap_err().to_string();
-            assert!(err.contains(needle), "{args:?}: {err}");
-        }
+    fn apply_calibration_selects_the_profile() {
+        let out = run_args(&["--apply-calibration", "GT rim", "--read-calibration"]).unwrap();
+        assert!(out.contains("'GT rim' is now active."), "{out}");
+        assert!(out.contains("Calibration profile: GT rim"), "{out}");
     }
 
     #[test]
     fn unknown_calibration_profile_fails_with_a_clear_error() {
-        let err = run_args(&["--apply-calibration", "Nope", "-"])
+        let err = run_args(&["--apply-calibration", "Nope"])
             .unwrap_err()
             .to_string();
         assert!(err.contains("calibration profile 'Nope'"), "{err}");

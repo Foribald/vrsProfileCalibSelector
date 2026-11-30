@@ -209,7 +209,7 @@ mod tests {
     use super::*;
     use crate::core::{
         settings::{Binding, BindingAction},
-        types::{Calibration, CalibrationValues, DeviceSignature},
+        types::{Calibration, DeviceSignature},
     };
 
     fn sample() -> Settings {
@@ -218,10 +218,7 @@ mod tests {
         s.profile_list = vec!["A".into(), "B".into()];
         s.calibrations.push(Calibration {
             name: "Rim".into(),
-            values: CalibrationValues {
-                calibration_profile: Some("Rim".into()),
-                rotation_deg: Some(540),
-            },
+            calibration_profile: "Rim".into(),
         });
         s.bindings.push(Binding {
             action: BindingAction::Profile,

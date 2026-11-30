@@ -16,8 +16,8 @@ use crate::{
     core::{
         settings::{Binding, BindingAction, CalibrationRule, KnownDevice, ProfileRule, Settings},
         types::{
-            Calibration, CalibrationValues, DeviceSignature, DiscoveredDevice, DiscoverySource,
-            EngineEvent, ProfileList, SharedState, UiCommand,
+            Calibration, DeviceSignature, DiscoveredDevice, DiscoverySource, EngineEvent,
+            ProfileList, SharedState, UiCommand,
         },
     },
     platform::single_instance,
@@ -77,7 +77,7 @@ pub fn demo_shared() -> SharedState {
         vrs_connected: true,
         profiles: Some(ProfileList {
             current: 0,
-            names: MOCK_PROFILES.iter().map(|(n, _)| n.to_string()).collect(),
+            names: MOCK_PROFILES.iter().map(|n| n.to_string()).collect(),
         }),
         calibration_profiles: Some(ProfileList {
             current: 0,
@@ -97,12 +97,9 @@ pub fn demo_settings() -> Settings {
     let f28a = dev(0x1FC9, 0x8253, "Ascher F28-SC", Some("A0001"));
     let f28b = dev(0x1FC9, 0x8253, "Ascher F28-SC", Some("A0002"));
     let formula = dev(0x0EB7, 0x0E03, "Formula V2 Rim", None);
-    let cal = |name: &str, profile: &str, rotation_deg: u16| Calibration {
+    let cal = |name: &str, profile: &str| Calibration {
         name: name.into(),
-        values: CalibrationValues {
-            calibration_profile: Some(profile.into()),
-            rotation_deg: Some(rotation_deg),
-        },
+        calibration_profile: profile.into(),
     };
 
     let mut s = Settings::default();
@@ -150,9 +147,9 @@ pub fn demo_settings() -> Settings {
         "iRacing Formula".into(),
     ];
     s.calibrations = vec![
-        cal("F28 rim", "F28 rim", 540),
-        cal("Formula rim", "Formula rim", 360),
-        cal("GT rim", "GT rim", 900),
+        cal("F28 rim", "F28 rim"),
+        cal("Formula rim", "Formula rim"),
+        cal("GT rim", "GT rim"),
     ];
     s.calibration_list = vec!["F28 rim".into(), "Formula rim".into()];
     s.auto_profile.enabled = true;
@@ -226,13 +223,9 @@ fn fake_engine(rx: Receiver<EngineEvent>, shared: Arc<RwLock<SharedState>>, log_
                 UiCommand::CaptureCalibration(reply) => {
                     canned += 1;
                     std::thread::sleep(Duration::from_millis(400));
-                    let _ = reply.send(Ok(CalibrationValues {
-                        calibration_profile: Some(
-                            MOCK_CALIBRATION_PROFILES[canned % MOCK_CALIBRATION_PROFILES.len()]
-                                .to_string(),
-                        ),
-                        rotation_deg: Some(540),
-                    }));
+                    let _ = reply.send(Ok(MOCK_CALIBRATION_PROFILES
+                        [canned % MOCK_CALIBRATION_PROFILES.len()]
+                    .to_string()));
                 }
                 UiCommand::SetPaused(p) => {
                     if let Ok(mut s) = shared.write() {

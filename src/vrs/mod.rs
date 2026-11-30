@@ -16,7 +16,7 @@ use crossbeam_channel::{Receiver, Sender};
 
 use crate::{
     cli::Cli,
-    core::types::{CalibrationValues, ProfileList, VrsCmd, VrsReply},
+    core::types::{ProfileList, VrsCmd, VrsReply},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -48,12 +48,10 @@ pub trait WheelbaseBackend: Send {
     /// The calibration profiles stored on the wheel base (`current` = the active one). They carry
     /// the steering center; they are created with the Config Tool's wizard (decision D2).
     fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError>;
-    /// The active calibration profile name and the current profile's rotation angle (both `Some`).
-    fn read_calibration(&mut self) -> Result<CalibrationValues, VrsError>;
-    /// Select the named calibration profile (if `Some`), set the rotation angle (if `Some`), then
-    /// `UpdateSettingsSync`. The angle is written without saving, so it stays transient: a later
-    /// profile switch restores that profile's own angle. Validates before writing anything.
-    fn write_calibration(&mut self, values: &CalibrationValues) -> Result<(), VrsError>;
+    /// Make the named on-device calibration profile the active one (`SetCurrentCalibrationProfile`;
+    /// it carries the steering center). Validates the name first
+    /// ([`VrsError::CalibrationProfileNotFound`]). Selecting the already-active one is a no-op.
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError>;
 }
 
 /// Start the VRS worker thread. The backend is **created inside the thread** by `make_backend`,

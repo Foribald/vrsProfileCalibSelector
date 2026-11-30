@@ -95,14 +95,6 @@ impl SettingsApp {
                 &mut self.draft.general.speak,
                 "Speak the applied entry (text to speech, useful in exclusive fullscreen)",
             );
-            ui.checkbox(
-                &mut self.draft.general.calibration_overrides_profile_angle,
-                "Calibration angle overrides profile angle",
-            )
-            .on_hover_text(
-                "After every profile change the active calibration's rotation angle is applied \
-                 again, because a profile switch can overwrite the angle.",
-            );
         });
         ui.add_space(8.0);
 

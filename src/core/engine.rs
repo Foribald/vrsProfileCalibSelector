@@ -4,11 +4,9 @@
 //! hardware boundaries are channels or injected closures, and time is passed in, so the whole
 //! thing is tested without hardware or sleeping.
 //!
-//! Both selector `Apply` and auto-rule `Action`s go through one path ([`Engine::apply`]), so a
-//! profile change can re-apply the calibration angle (PLAN §4.3).
+//! Both selector `Apply` and auto-rule `Action`s go through one path ([`Engine::apply`]).
 
 use std::{
-    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -20,9 +18,8 @@ use super::{
     selector::{Selector, Tick},
     settings::{BindingAction, RuntimeState, Settings},
     types::{
-        Action, CalibrationValues, DetectEvent, DeviceSignature, EngineEvent, InputEvent,
-        OverlayCmd, OverlayModel, OverlayStatus, ProfileList, SelectorKind, SharedState, UiCommand,
-        VrsCmd, VrsReply,
+        Action, DetectEvent, DeviceSignature, EngineEvent, InputEvent, OverlayCmd, OverlayModel,
+        OverlayStatus, ProfileList, SelectorKind, SharedState, UiCommand, VrsCmd, VrsReply,
     },
 };
 use crate::{auto::rules::RuleState, input::signature};
@@ -65,9 +62,6 @@ pub struct Engine {
     /// The calibration the app applied last.
     active_calibration: Option<String>,
     paused: bool,
-    /// One entry per `ApplyCalibration` sent, in order (the worker answers in order):
-    /// `true` = a silent angle re-apply after a profile change (no overlay, no state change).
-    calibration_cmds: VecDeque<bool>,
 }
 
 impl Engine {
@@ -93,7 +87,6 @@ impl Engine {
             connected: false,
             active_calibration,
             paused: false,
-            calibration_cmds: VecDeque::new(),
         }
     }
 
@@ -281,15 +274,13 @@ impl Engine {
                     );
                     return;
                 };
-                let values = cal.values.clone();
-                self.send_calibration(name, values, false);
+                let calibration_profile = cal.calibration_profile.clone();
+                let _ = self.vrs.send(VrsCmd::ApplyCalibration {
+                    name,
+                    calibration_profile,
+                });
             }
         }
-    }
-
-    fn send_calibration(&mut self, name: String, values: CalibrationValues, silent: bool) {
-        self.calibration_cmds.push_back(silent);
-        let _ = self.vrs.send(VrsCmd::ApplyCalibration { name, values });
     }
 
     // ------------------------------------------------------------------ replies from the VRS worker
@@ -302,7 +293,6 @@ impl Engine {
                     self.profiles = None;
                     // The device is gone: whatever the user was choosing cannot be applied.
                     self.cancel_selectors();
-                    self.calibration_cmds.clear();
                 }
                 self.update_shared(|s| {
                     s.vrs_connected = connected;
@@ -330,66 +320,23 @@ impl Engine {
                 });
             }
             VrsReply::ProfileApplied { name, result } => match result {
-                Ok(()) => {
-                    self.succeed(SelectorKind::Profile, &name);
-                    self.reapply_angle();
-                }
+                Ok(()) => self.succeed(SelectorKind::Profile, &name),
                 Err(e) => self.fail(
                     SelectorKind::Profile,
                     &format!("Profile change failed: {e}"),
                 ),
             },
-            VrsReply::CalibrationApplied { name, result } => {
-                let silent = self.calibration_cmds.pop_front().unwrap_or(false);
-                match (result, silent) {
-                    (Ok(()), true) => tracing::debug!("angle of '{name}' re-applied"),
-                    (Err(e), true) => {
-                        tracing::warn!("re-applying the angle of '{name}' failed: {e}");
-                        self.fail(
-                            SelectorKind::Calibration,
-                            &format!("Angle re-apply failed: {e}"),
-                        );
-                    }
-                    (Ok(()), false) => {
-                        self.set_active_calibration(Some(name.clone()));
-                        self.succeed(SelectorKind::Calibration, &name);
-                    }
-                    (Err(e), false) => self.fail(
-                        SelectorKind::Calibration,
-                        &format!("Calibration change failed: {e}"),
-                    ),
+            VrsReply::CalibrationApplied { name, result } => match result {
+                Ok(()) => {
+                    self.set_active_calibration(Some(name.clone()));
+                    self.succeed(SelectorKind::Calibration, &name);
                 }
-            }
-        }
-    }
-
-    /// A profile switch restores that profile's own angle on the device. With the setting on,
-    /// put the active calibration's angle back (PLAN §4.3). The calibration profile (center) is
-    /// device-level and untouched, so only the angle is written.
-    fn reapply_angle(&mut self) {
-        if !self.settings.general.calibration_overrides_profile_angle {
-            return;
-        }
-        let Some(active) = self.active_calibration.clone() else {
-            return;
-        };
-        let Some(angle) = self
-            .settings
-            .calibrations
-            .iter()
-            .find(|c| c.name == active)
-            .and_then(|c| c.values.rotation_deg)
-        else {
-            return;
-        };
-        self.send_calibration(
-            active,
-            CalibrationValues {
-                calibration_profile: None,
-                rotation_deg: Some(angle),
+                Err(e) => self.fail(
+                    SelectorKind::Calibration,
+                    &format!("Calibration change failed: {e}"),
+                ),
             },
-            true,
-        );
+        }
     }
 
     fn set_active_calibration(&mut self, name: Option<String>) {
@@ -529,17 +476,11 @@ mod tests {
             calibrations: vec![
                 Calibration {
                     name: "F28".into(),
-                    values: CalibrationValues {
-                        calibration_profile: Some("F28 rim".into()),
-                        rotation_deg: Some(540),
-                    },
+                    calibration_profile: "F28 rim".into(),
                 },
                 Calibration {
                     name: "Formula rim".into(),
-                    values: CalibrationValues {
-                        calibration_profile: Some("Formula rim".into()),
-                        rotation_deg: None,
-                    },
+                    calibration_profile: "Formula rim".into(),
                 },
             ],
             bindings: vec![
@@ -711,18 +652,23 @@ mod tests {
     }
 
     #[test]
-    fn calibration_selection_applies_the_stored_values() {
+    fn calibration_selection_applies_the_stored_calibration_profile() {
         let mut r = rig();
         r.press(8, Duration::ZERO);
         r.press(8, Duration::from_secs(1)); // Formula rim
         r.tick(Duration::from_secs(1) + T);
         let cmds = r.vrs_cmds();
-        let [VrsCmd::ApplyCalibration { name, values }] = &cmds[..] else {
+        let [
+            VrsCmd::ApplyCalibration {
+                name,
+                calibration_profile,
+            },
+        ] = &cmds[..]
+        else {
             panic!("{cmds:?}")
         };
         assert_eq!(name, "Formula rim");
-        assert_eq!(values.calibration_profile.as_deref(), Some("Formula rim"));
-        assert_eq!(values.rotation_deg, None);
+        assert_eq!(calibration_profile, "Formula rim");
     }
 
     #[test]
@@ -812,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_applied_shows_status_speaks_and_reapplies_the_angle() {
+    fn profile_applied_shows_status_and_speaks() {
         let mut s = settings();
         s.general.speak = true;
         let mut r = rig_with(s);
@@ -823,48 +769,15 @@ mod tests {
         let m = r.last_model().unwrap();
         assert_eq!(m.status, OverlayStatus::Applied("GT3".into()));
         assert_eq!(r.spoken.lock().unwrap().as_slice(), ["Profile GT3"]);
-        // Active calibration F28 has an angle: only the angle is re-applied.
-        let cmds = r.vrs_cmds();
-        let [VrsCmd::ApplyCalibration { name, values }] = &cmds[..] else {
-            panic!("{cmds:?}")
-        };
-        assert_eq!(name, "F28");
-        assert_eq!(values.calibration_profile, None);
-        assert_eq!(values.rotation_deg, Some(540));
-        // Its reply is silent: no overlay, no spoken text, still F28.
-        r.engine.on_vrs(VrsReply::CalibrationApplied {
-            name: "F28".into(),
-            result: Ok(()),
-        });
-        assert!(r.overlay_cmds().is_empty());
-        assert_eq!(r.spoken.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn angle_is_not_reapplied_when_the_setting_is_off_or_there_is_no_angle() {
-        let mut s = settings();
-        s.general.calibration_overrides_profile_angle = false;
-        let mut r = rig_with(s);
-        r.engine.on_vrs(VrsReply::ProfileApplied {
-            name: "GT3".into(),
-            result: Ok(()),
-        });
-        assert!(r.vrs_cmds().is_empty());
-
-        // Active calibration without an angle ("Formula rim"): nothing to restore.
-        let mut r = rig();
-        r.engine.active_calibration = Some("Formula rim".into());
-        r.engine.on_vrs(VrsReply::ProfileApplied {
-            name: "GT3".into(),
-            result: Ok(()),
-        });
-        assert!(r.vrs_cmds().is_empty());
+        assert!(
+            r.vrs_cmds().is_empty(),
+            "a profile change sends nothing else"
+        );
     }
 
     #[test]
     fn calibration_applied_updates_active_state_and_overlay() {
         let mut r = rig();
-        r.engine.calibration_cmds.push_back(false);
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Formula rim".into(),
             result: Ok(()),
@@ -881,23 +794,6 @@ mod tests {
     }
 
     #[test]
-    fn replies_are_matched_to_commands_in_order() {
-        let mut r = rig();
-        // A silent angle re-apply is queued first, then a real calibration change.
-        r.engine.calibration_cmds.extend([true, false]);
-        r.engine.on_vrs(VrsReply::CalibrationApplied {
-            name: "F28".into(),
-            result: Ok(()),
-        });
-        assert!(r.overlay_cmds().is_empty());
-        r.engine.on_vrs(VrsReply::CalibrationApplied {
-            name: "Formula rim".into(),
-            result: Ok(()),
-        });
-        assert_eq!(r.engine.active_calibration.as_deref(), Some("Formula rim"));
-    }
-
-    #[test]
     fn failures_are_shown_and_do_not_change_state() {
         let mut r = rig();
         r.engine.on_vrs(VrsReply::ProfileApplied {
@@ -908,12 +804,8 @@ mod tests {
             r.last_model().unwrap().status,
             OverlayStatus::Failed(ref t) if t.contains("write rejected")
         ));
-        assert!(
-            r.vrs_cmds().is_empty(),
-            "no angle re-apply after a failed switch"
-        );
+        assert!(r.vrs_cmds().is_empty());
 
-        r.engine.calibration_cmds.push_back(false);
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Formula rim".into(),
             result: Err("boom".into()),
