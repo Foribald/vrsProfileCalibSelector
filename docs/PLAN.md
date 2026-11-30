@@ -144,6 +144,16 @@ SDK device name.
 Several bindings per action are allowed. Example: one button on each wheel rim, because swapping
 rims swaps the controller.
 
+**PC keyboard keys (added 2026-11-30).** A key is a button of the built-in pseudo-device
+`0000:4B42` ("Keyboard"); `button` is the Windows virtual-key code (1..=254, F9 = 120). It is
+always selectable in the Buttons tab and shown by key name; "Press to bind" accepts a key press as
+well as a controller button. Keys are read with `GetAsyncKeyState`, so they work while a game has
+focus, and the key still reaches the game and every other program (it is not swallowed). Only the
+keys that are bound are polled; all keys are polled only while the settings window waits for a
+key to bind, and key codes are never logged. Mouse buttons and the generic Shift/Ctrl/Alt cannot be
+bound (the left/right variants can). Limitation: nothing is seen while the foreground window runs
+elevated and this app does not. Function keys and the numeric keypad are good choices.
+
 ### 3.8 Settings storage
 
 - File: `%APPDATA%\VrsProfileCalibSelector\settings.json`. Saved atomically (write to `.tmp`,
