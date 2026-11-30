@@ -1,0 +1,39 @@
+[package]
+name = "vrs_profile_calib_selector"
+version = "0.1.0"
+edition = "2024"
+description = "Controller-driven VRS DirectForce profile and calibration selector"
+
+[[bin]]
+name = "VrsProfileCalibSelector"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+crossbeam-channel = "0.5.17"
+directories = "6.0.0"
+eframe = "0.37.0"
+flate2 = "1.1.11"
+hidapi = "2.6.7"
+libloading = "0.9.1"
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tray-icon = "0.27.0"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console", "Win32_Media_Multimedia", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_Com", "Win32_Media_Speech", "Win32_Security", "Win32_System_Memory"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+# Phase 0: most dependencies are first used by the agents. Remove once everything is wired.
+[lints.cargo]
+unused_dependencies = "allow"
