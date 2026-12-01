@@ -459,4 +459,19 @@ mod capture_tests {
             "did not wait for the timeout"
         );
     }
+
+    /// Cost of one device-discovery pass (what the app runs every 2 s). Real hardware access, so
+    /// ignored by default: `cargo test --release discovery_pass_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn discovery_pass_cost() {
+        let runs: u32 = 20;
+        let start = std::time::Instant::now();
+        let mut found = 0;
+        for _ in 0..runs {
+            found = discover_devices().len();
+        }
+        let per_pass = start.elapsed() / runs;
+        println!("discovery pass: {per_pass:?} ({found} devices)");
+    }
 }
