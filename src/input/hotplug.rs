@@ -17,6 +17,24 @@ use windows::Win32::Devices::{
     HumanInterfaceDevice::GUID_DEVINTERFACE_HID,
 };
 
+/// Where manual rescan requests go (the discovery thread's channel, while it runs).
+static RESCAN: std::sync::Mutex<Option<Sender<()>>> = std::sync::Mutex::new(None);
+
+/// Register (or clear) the channel that receives manual rescan requests.
+pub fn set_rescan_channel(channel: Option<Sender<()>>) {
+    *RESCAN.lock().unwrap_or_else(|p| p.into_inner()) = channel;
+}
+
+/// Ask for an immediate device scan (the Devices tab's "Rescan"). Returns `false` when no
+/// discovery is running (e.g. the UI demo).
+pub fn request_rescan() -> bool {
+    RESCAN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(|tx| tx.try_send(()).is_ok())
+}
+
 /// Keeps the registration alive; dropping it unregisters (and waits for running callbacks).
 pub struct HotplugWatcher {
     handle: HCMNOTIFICATION,
@@ -121,5 +139,17 @@ mod tests {
         assert_eq!(call(CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL), 0);
         assert_eq!(call(CM_NOTIFY_ACTION(2)), 0); // query-remove: ignored
         assert_eq!(rx.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn rescan_requests_reach_the_registered_channel_only() {
+        set_rescan_channel(None);
+        assert!(!request_rescan(), "nobody listening");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        set_rescan_channel(Some(tx));
+        assert!(request_rescan());
+        assert_eq!(rx.try_iter().count(), 1);
+        set_rescan_channel(None);
+        assert!(!request_rescan());
     }
 }

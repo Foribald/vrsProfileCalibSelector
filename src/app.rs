@@ -37,8 +37,6 @@ use crate::{
     vrs::{WheelbaseBackend, lazy::LazyBackend, mock::MockBackend},
 };
 
-/// Device list refresh when no plug/unplug event arrives (the events do the real work).
-const DISCOVERY_FALLBACK: Duration = Duration::from_secs(60);
 /// Polling interval if Windows' device notifications are unavailable.
 const DISCOVERY_POLL: Duration = Duration::from_secs(2);
 /// After a plug/unplug event: wait for the burst of events to settle, then reload; reload once
@@ -201,25 +199,28 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
             None
         }
     };
-    let refresh_every = if watcher.is_some() {
-        DISCOVERY_FALLBACK
-    } else {
-        DISCOVERY_POLL
-    };
+    // The Devices tab's "Rescan" button.
+    let (rescan_tx, rescan) = crossbeam_channel::unbounded::<()>();
+    input::hotplug::set_rescan_channel(Some(rescan_tx));
+    // With notifications there is no periodic scan: only events and manual rescans.
+    let poll_every = watcher.is_none().then_some(DISCOVERY_POLL);
 
     let mut connected_before: Option<Vec<DeviceSignature>> = None;
-    let mut next_scan = Instant::now();
+    let mut next_scan = Some(Instant::now()); // initial scan
     let mut settle_at: Option<Instant> = None;
     let mut recheck_at: Option<Instant> = None;
+    let mut force_reload = false;
     loop {
-        // Sleep until a plug/unplug event, the next scan, or shutdown (the stop channel
-        // disconnects) - whichever comes first. No other wake-ups.
-        let due = [Some(next_scan), settle_at, recheck_at]
+        // Sleep until a plug/unplug event, a rescan request, a scheduled scan, or shutdown (the
+        // stop channel disconnects). Nothing else wakes this thread.
+        let due = [next_scan, settle_at, recheck_at]
             .into_iter()
             .flatten()
-            .min()
-            .unwrap_or(next_scan);
-        let wait = due.saturating_duration_since(Instant::now());
+            .min();
+        let timer = match due {
+            Some(t) => crossbeam_channel::at(t),
+            None => crossbeam_channel::never(),
+        };
         crossbeam_channel::select! {
             recv(events) -> _ => {
                 while events.try_recv().is_ok() {}
@@ -227,12 +228,18 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
                 settle_at = Some(now + HOTPLUG_SETTLE);
                 recheck_at = Some(now + HOTPLUG_SETTLE + HOTPLUG_RECHECK);
             }
+            recv(rescan) -> _ => {
+                while rescan.try_recv().is_ok() {}
+                next_scan = Some(Instant::now());
+                force_reload = true;
+            }
             recv(stop) -> _ => break,
-            default(wait) => {}
+            recv(timer) -> _ => {}
         }
         let now = Instant::now();
+        let scan_due = next_scan.is_some_and(|t| now >= t);
         let hotplug = settle_at.is_some_and(|t| now >= t) || recheck_at.is_some_and(|t| now >= t);
-        if !hotplug && now < next_scan {
+        if !scan_due && !hotplug {
             continue;
         }
         if settle_at.is_some_and(|t| now >= t) {
@@ -240,7 +247,7 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
         } else if recheck_at.is_some_and(|t| now >= t) {
             recheck_at = None;
         }
-        next_scan = now + refresh_every;
+        next_scan = poll_every.map(|every| now + every);
 
         let devices = input::discover_devices();
         let mut connected: Vec<DeviceSignature> = devices
@@ -252,14 +259,16 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
         let changed = connected_before
             .as_ref()
             .is_some_and(|before| *before != connected);
-        // WinMM only sees a controller plugged in after start once it reloads.
-        if hotplug || changed {
+        // WinMM (the device list's "Seen by WinMM") only sees a new controller after a reload.
+        if hotplug || changed || force_reload {
             tracing::info!("controllers changed; reloading the joystick list");
             input::reload_joysticks();
         }
+        force_reload = false;
         connected_before = Some(connected);
         shared.write().unwrap_or_else(|p| p.into_inner()).devices = devices;
     }
+    input::hotplug::set_rescan_channel(None);
     drop(watcher);
 }
 

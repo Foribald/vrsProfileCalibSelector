@@ -5,7 +5,7 @@ use eframe::egui::{RichText, Ui};
 
 use super::{good_color, page_header, warn_label};
 use crate::{
-    core::types::{DiscoverySource, UiCommand},
+    core::types::DiscoverySource,
     ui::{
         SettingsApp,
         capture::CaptureTarget,
@@ -42,8 +42,16 @@ impl SettingsApp {
                 {
                     self.start_capture(ctx, CaptureTarget::Identify);
                 }
-                if ui.button("Rescan").clicked() {
-                    self.send(UiCommand::RefreshLists);
+                if ui
+                    .button("Rescan")
+                    .on_hover_text("Scan for controllers now")
+                    .clicked()
+                {
+                    if crate::input::hotplug::request_rescan() {
+                        self.info("Rescanning controllers...");
+                    } else {
+                        self.info("Device scanning is not running");
+                    }
                 }
                 self.capture_status(ui);
             });
