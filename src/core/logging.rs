@@ -1,14 +1,14 @@
 //! Logging setup: daily rolling file under [`paths::logs_dir`], plus stderr in console mode.
+//!
+//! Lines are written to the file directly (not through a background writer), so the last lines
+//! before a crash inside a vendor DLL are not lost.
 
-use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 use super::paths;
 
-/// Keep the returned guard alive for the whole program, or buffered log lines are lost.
-pub fn init(console: bool) -> WorkerGuard {
+pub fn init(console: bool) {
     let file = tracing_appender::rolling::daily(paths::logs_dir(), "vrs-selector.log");
-    let (file, guard) = tracing_appender::non_blocking(file);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     let file_layer = fmt::layer().with_ansi(false).with_writer(file);
@@ -20,5 +20,8 @@ pub fn init(console: bool) -> WorkerGuard {
         .with(file_layer)
         .with(console_layer)
         .try_init();
-    guard
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "VrsProfileCalibSelector starting"
+    );
 }

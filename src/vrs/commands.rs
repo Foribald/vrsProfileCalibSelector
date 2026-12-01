@@ -79,6 +79,11 @@ pub fn real_backend_from(exe: &std::path::Path) -> Result<SdkBackend> {
         );
     }
     let sdk_dir = paths::sdk_dir();
+    tracing::info!(
+        "VRS SDK: taking it from {} into {}",
+        exe.display(),
+        sdk_dir.display()
+    );
     bundle::ensure_extracted(exe, &sdk_dir)
         .with_context(|| format!("extracting the VRS SDK from {}", exe.display()))?;
     let sdk = RealSdk::load(&sdk_dir).map_err(|e| anyhow::anyhow!("loading the VRS SDK: {e}"))?;

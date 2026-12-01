@@ -232,10 +232,12 @@ impl WheelbaseBackend for SdkBackend {
     fn connect(&mut self) -> Result<(), VrsError> {
         self.dev = None;
         if !self.initialized {
+            tracing::info!("VRS SDK: Initialize()");
             let ok = self
                 .sdk
                 .initialize()
                 .map_err(|e| Self::sdk_err("Initialize", e))?;
+            tracing::info!("VRS SDK: Initialize() returned {ok}");
             if !ok {
                 return Err(VrsError::Sdk("Initialize returned false".into()));
             }
@@ -243,12 +245,20 @@ impl WheelbaseBackend for SdkBackend {
             // The native device enumeration runs on its own thread.
             thread::sleep(self.timings.settle);
         }
+        tracing::info!("VRS SDK: GetDevicesList()");
         let devices = self
             .sdk
             .devices()
             .map_err(|e| Self::sdk_err("GetDevicesList", e))?;
+        tracing::info!("VRS SDK: {} device(s)", devices.len());
         let needle = WHEEL_BASE_NAME.to_ascii_lowercase();
+        let mut seen = Vec::new();
         for d in devices {
+            tracing::info!(
+                dev = d.idx,
+                friendly = %d.friendly_name,
+                "VRS SDK: device; GetDeviceName()"
+            );
             // `GetDeviceName(idx)` is what the reference script matches; fall back to the node's
             // friendly name if it is unavailable. VERIFY both agree on the rig.
             let name = self
@@ -257,13 +267,19 @@ impl WheelbaseBackend for SdkBackend {
                 .ok()
                 .filter(|n| !n.is_empty())
                 .unwrap_or(d.friendly_name);
+            tracing::info!(dev = d.idx, %name, "VRS SDK: device name");
             if name.to_ascii_lowercase().contains(&needle) {
-                tracing::info!(dev = d.idx, %name, "VRS wheel base found");
+                tracing::info!(dev = d.idx, %name, "VRS wheel base found; LoadSettingsSync()");
                 self.load(d.idx)?;
+                tracing::info!("VRS SDK: settings loaded, connected");
                 self.dev = Some(d.idx);
                 return Ok(());
             }
+            seen.push(name);
         }
+        tracing::warn!(
+            "VRS SDK: no device named like '{WHEEL_BASE_NAME}' (devices seen: {seen:?})"
+        );
         Err(VrsError::NotConnected)
     }
 

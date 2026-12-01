@@ -51,6 +51,7 @@ where
                 connected: false,
                 reported: None,
                 next_retry: Instant::now(),
+                last_connect_error: None,
             }
             .run(&commands);
         })
@@ -66,6 +67,8 @@ struct Worker {
     /// Last `Connection` value sent, to report changes only.
     reported: Option<bool>,
     next_retry: Instant,
+    /// Last connect error logged, so a retry every 10 s does not repeat it.
+    last_connect_error: Option<String>,
 }
 
 enum Flow {
@@ -115,12 +118,19 @@ impl Worker {
         match self.backend.connect() {
             Ok(()) => {
                 self.connected = true;
+                self.last_connect_error = None;
                 // Always announce a (re)connection, even if the last report was `true`.
                 self.reported = None;
                 self.report_connection(true) && self.send_lists()
             }
             Err(e) => {
-                tracing::debug!("VRS connect failed: {e}");
+                let msg = e.to_string();
+                if self.last_connect_error.as_deref() != Some(msg.as_str()) {
+                    tracing::warn!("VRS connect failed (retrying every 10 s): {msg}");
+                    self.last_connect_error = Some(msg);
+                } else {
+                    tracing::debug!("VRS connect failed: {msg}");
+                }
                 self.connected = false;
                 self.next_retry = Instant::now() + self.timing.retry_interval;
                 self.report_connection(false)

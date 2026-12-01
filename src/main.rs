@@ -21,8 +21,9 @@ fn main() -> ExitCode {
     if cli.console || cli.is_one_shot() {
         platform::console::attach();
     }
-    let _log_guard = core::logging::init(cli.console);
+    core::logging::init(cli.console);
     std::panic::set_hook(Box::new(|info| tracing::error!("panic: {info}")));
+    platform::crash::install();
 
     match app::run(&cli) {
         Ok(()) => ExitCode::SUCCESS,

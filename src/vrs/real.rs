@@ -191,9 +191,11 @@ impl RealSdk {
         }
         // LOAD_WITH_ALTERED_SEARCH_PATH: dependencies are searched next to the DLL, so the
         // extracted VC runtime DLLs resolve. The path must be absolute.
+        tracing::info!("VRS SDK: loading {}", dll.display());
         let lib = unsafe { Library::load_with_flags(&dll, LOAD_WITH_ALTERED_SEARCH_PATH) }
             .map_err(|e| format!("cannot load {}: {e}", dll.display()))?;
         let api = unsafe { Api::resolve(&lib) }?;
+        tracing::info!("VRS SDK: exports resolved; registering callbacks");
         // Callbacks must be in place before the first call that can return a string or throw.
         unsafe {
             (api.register_string)(string_callback);
@@ -216,6 +218,7 @@ impl RealSdk {
                 argument_exception_callback,
             );
         }
+        tracing::info!("VRS SDK: callbacks registered");
         Ok(RealSdk {
             api,
             _lib: ManuallyDrop::new(lib),
