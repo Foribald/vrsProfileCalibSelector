@@ -34,7 +34,7 @@ impl SettingsApp {
                         }
                     } else {
                         warn_label(ui, "\u{25CF} Not connected");
-                        ui.weak("(the app keeps retrying every 10 s)");
+                        ui.weak("(connects when the wheel base is plugged in, or click Refresh)");
                     }
                     if ui.button("Refresh").clicked() {
                         self.send(UiCommand::RefreshLists);

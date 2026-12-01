@@ -658,6 +658,12 @@ impl Engine {
         let timeout = timeout_of(&settings);
         self.profile_sel.set_timeout(timeout);
         self.calibration_sel.set_timeout(timeout);
+        // A new Config Tool path may make the SDK loadable: try now instead of waiting.
+        if settings.general.config_tool_exe != self.settings.general.config_tool_exe
+            && !self.connected
+        {
+            let _ = self.vrs.send(VrsCmd::Reconnect);
+        }
         if settings.overlay != self.settings.overlay {
             let _ = self
                 .overlay
@@ -1789,5 +1795,20 @@ mod tests {
         );
         tx.send(EngineEvent::Shutdown).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_new_config_tool_path_triggers_a_reconnect_while_offline() {
+        let mut r = rig();
+        r.engine.on_vrs(VrsReply::Connection { connected: false });
+        let mut s = settings();
+        s.general.config_tool_exe = Some(r"D:\VRS\DirectForce Config tool.exe".into());
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s.clone())), r.t0);
+        assert!(matches!(r.vrs_cmds()[..], [VrsCmd::Reconnect]));
+        // Same path again: nothing.
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
+        assert!(r.vrs_cmds().is_empty());
     }
 }

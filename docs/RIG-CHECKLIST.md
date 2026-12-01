@@ -35,8 +35,12 @@ technical list, with what each failure means, is in `docs/sdk-findings.md` §7.
 
 Start it normally (double-click). The settings window opens and a tray icon appears.
 
-1. **Status tab** (opens first): "Wheel base connected" within about 10 s, the active profile and
+1. **Status tab** (opens first): "Wheel base connected" within a few seconds, the active profile and
    calibration shown in large type. Clicking another profile or calibration switches to it.
+1a. **Reconnect without polling:** wait about a minute with the wheel base **off** (the log says
+   "waiting until a controller is plugged in"), then switch it on: "Wheel base connected" within a
+   few seconds, and the log shows "VRS wheel base connected". If it stays "Not connected", click
+   Refresh on the General tab and tell me whether that connects.
 1b. **General tab:** "Closing the window keeps the app running in the tray" is ticked. Close the
    window with X: the app stays in the tray (double-click the tray icon to reopen). Untick it, close
    again: the app exits. Tick it again afterwards.

@@ -136,7 +136,7 @@ and ASCII is all we send.
    `"true"`, floats).
 5. Prefer `DeviceNode.idx` over the loop counter for the `dev` argument. The reference script uses the
    counter; they match when indices are contiguous. VERIFY on the rig that `GetDeviceName(idx)` matches.
-6. `Initialize()` can fail at logon (USB not ready). Retry every 10 s, then wait about 800 ms for the native
+6. `Initialize()` can fail at logon (USB not ready). Retry with back-off (2, 5, 15, 30 s, then on each controller plug-in event or Refresh), then wait about 800 ms for the native
    device enumeration thread (as in the reference script). Never call it twice concurrently.
 7. Initialisation safety check without hardware: `Initialize()` + `GetDevicesList()` with no wheel connected
    only enumerates HID, but it is vendor code, so it was NOT run here.
@@ -264,7 +264,7 @@ exist. The argument/return *types* in `real.rs` come from the findings above and
 Design decisions in `SdkBackend`:
 - `connect()`: `Initialize()` once (never repeated after success), wait 800 ms, enumerate, pick the first device
   whose `GetDeviceName(idx)` (fallback: node friendly name) contains "Wheel Base" (case-insensitive), then
-  `LoadSettingsSync`. If `Initialize()` fails or no wheel base is listed, the worker retries every 10 s.
+  `LoadSettingsSync`. If `Initialize()` fails or no wheel base is listed, the worker retries (back-off, then on plug-in events).
 - `list_profiles` = `LoadSettingsSync` + names + current. `list_calibration_profiles` and
   `apply_calibration_profile` also call `LoadSettingsSync` first, so a change made in the Config Tool or
   VRS ONE is seen and `UpdateSettingsSync` never writes back stale settings (code review, 2026-11-30).
@@ -305,5 +305,5 @@ Note the first real run loads vendor code for the first time. Do it with the Con
 9. **Does a `LoadSettingsSync` (`--list`, the worker's Refresh) change the active calibration profile?** It
    should not.
 10. **Unplug test.** Run the GUI/worker, unplug USB: the next command reports "wheel base not connected" and the
-    worker retries every 10 s; replug and it reconnects (check that a second `Initialize()` is NOT needed; if
+    worker retries a few times then waits; replug and it reconnects on the plug-in event (check that a second `Initialize()` is NOT needed; if
     the device list stays empty after replug, `Initialize()` may have to be repeated, change `connect()`).

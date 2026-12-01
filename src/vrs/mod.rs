@@ -35,7 +35,7 @@ pub enum VrsError {
 /// (decision D4; pedals are out of scope).
 pub trait WheelbaseBackend: Send {
     /// Initialize the SDK / find the wheel base. May fail at logon while USB is not ready; the
-    /// worker retries every 10 s.
+    /// worker retries with back-off, then on plug-in events (see `worker`).
     fn connect(&mut self) -> Result<(), VrsError>;
     /// Whether `connect` succeeded and the device is still believed to be there.
     #[allow(dead_code)] // part of the contract; the worker tracks connection state itself
@@ -64,7 +64,7 @@ pub fn spawn_worker<F>(
 where
     F: FnOnce() -> Box<dyn WheelbaseBackend> + Send + 'static,
 {
-    // While the wheel base is missing the worker retries `connect()` every 10 s.
+    // While the wheel base is missing the worker retries `connect()` (back-off, then events).
     worker::spawn(
         make_backend,
         commands,

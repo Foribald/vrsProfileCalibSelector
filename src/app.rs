@@ -139,7 +139,8 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
     let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(0);
     let discovery_join = spawn_named("discovery", {
         let shared = shared.clone();
-        move || run_discovery(&shared, &stop_rx)
+        let vrs = vrs_tx.clone();
+        move || run_discovery(&shared, &stop_rx, &vrs)
     });
 
     let engine_join = spawn_named("engine", {
@@ -188,7 +189,11 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
 /// Keeps the device list in the window up to date and makes WinMM (buttons, wheel presence) see
 /// controllers plugged in after start. Driven by Windows' device notifications; falls back to
 /// polling if they are unavailable.
-fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Receiver<()>) {
+fn run_discovery(
+    shared: &Arc<RwLock<SharedState>>,
+    stop: &crossbeam_channel::Receiver<()>,
+    vrs: &Sender<VrsCmd>,
+) {
     let (events_tx, events) = crossbeam_channel::unbounded::<()>();
     // Keeps the channel open even if the watcher could not start (no busy loop on a closed
     // channel).
@@ -265,7 +270,16 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
             devices = input::discover_devices();
         }
         force_reload = false;
-        connected_before = Some(connected_signatures(&devices));
+        let connected = connected_signatures(&devices);
+        // A controller appeared (the wheel base is one): let the VRS worker connect now instead
+        // of waiting. It ignores this while already connected.
+        if connected_before
+            .as_ref()
+            .is_some_and(|before| connected.iter().any(|d| !before.contains(d)))
+        {
+            let _ = vrs.send(VrsCmd::Reconnect);
+        }
+        connected_before = Some(connected);
         let mut state = shared.write().unwrap_or_else(|p| p.into_inner());
         if state.devices != devices {
             state.devices = devices;
@@ -290,7 +304,7 @@ fn connected_signatures(devices: &[DiscoveredDevice]) -> Vec<DeviceSignature> {
 }
 
 /// The backend the VRS worker owns: the mock, or the real SDK created on demand (so a missing
-/// Config Tool is retried every 10 s instead of being fatal).
+/// Config Tool is retried instead of being fatal).
 fn make_backend(
     mock: bool,
     settings: Arc<RwLock<Settings>>,

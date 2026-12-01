@@ -20,7 +20,7 @@ directly:
 | SDK files | `SmartyCo.DirectForce.Wrapper.dll` (managed C# wrapper, class `DirectForceSdk`), `direct_force_sdk_csharp.dll` (native, SWIG-style), plus `msvcp140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` | Extract into `%LOCALAPPDATA%\VrsProfileCalibSelector\sdk\` |
 | Bundle format | Find the 32-byte bundle signature `8b 12 02 b9 6a 61 20 38 72 7b 93 02 14 d7 a0 32 13 f5 b9 e6 ef ae 33 18 ee 3b 2d ce 24 b3 6a ae`. The i64 just before it is the manifest offset. Manifest: u32 major, u32 minor, i32 count, 7-bit-length string bundleId, then (if major ≥ 2) skip 8*4+8 bytes. Each entry: i64 offset, i64 size, i64 compressedSize (if major ≥ 6), u8 type, string path. Compressed entries are raw **deflate** | Port to Rust (`vrs/bundle.rs`, `flate2`) |
 | Re-extraction | Keep the exe's `LastWriteTimeUtc` in `sdk\.source-stamp` and re-extract when it changes (Config Tool update) | Same |
-| Init | `DirectForceSdk.Initialize()` may fail at logon (USB not ready). Retry every 10 s, then wait about 800 ms for enumeration | Same, in the VRS worker thread |
+| Init | `DirectForceSdk.Initialize()` may fail at logon (USB not ready). Retry with back-off (2, 5, 15, 30 s), then on controller plug-in or Refresh; wait about 800 ms for enumeration | Same, in the VRS worker thread |
 | Devices | `GetDevicesList().Count`, `GetDeviceName(i)` returns "Wheel Base", "Pedals", … | Always target the device whose name contains "Wheel Base". Pedals are out of scope (decided) |
 | Read profiles | `LoadSettingsSync(dev)` (returns status `.code == kSuccess`), `GetProfilesNumber(dev)`, `GetProfileName(dev, p)`, `GetCurrentProfile(dev)` | `list_profiles()` |
 | Switch profile | `SetCurrentProfile(dev, idx)`. **Retry once after 200 ms** if rejected (the Config Tool does this), then `UpdateSettingsSync(dev)` | `apply_profile()` |
@@ -330,7 +330,7 @@ backend trait and the UI Calibrations tab. `Settings::parse` now accepts a UTF-8
   bridge for worker replies, the engine), runs the UI on the main thread and shuts everything down
   with a 2 s join timeout per thread. Single instance (a second launch shows the window of the
   first). `--mock` uses the fake wheel base.
-- `vrs/lazy.rs`: creates the real backend on demand, so a missing Config Tool is retried every 10 s
+- `vrs/lazy.rs`: creates the real backend on demand, so a missing Config Tool is retried (immediately when its path changes)
   (and the path in the settings is re-read on each try) instead of being fatal.
 - `--minimized` flag; the autostart entry uses it, so logon starts in the tray.
 - Agent B's `signature::matches` now backs the auto-calibration rules; `--detect-demo` uses real

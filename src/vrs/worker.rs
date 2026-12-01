@@ -1,7 +1,12 @@
 //! The VRS worker thread (PLAN §4.3, A4). **Owner: Agent A.**
 //!
-//! Owns the backend (created inside the thread), keeps trying to connect while the wheel base is
-//! absent, answers [`VrsCmd`]s and reports with [`VrsReply`]s. Backend errors never panic it.
+//! Owns the backend (created inside the thread), answers [`VrsCmd`]s and reports with
+//! [`VrsReply`]s. Backend errors never panic it.
+//!
+//! Reconnecting is event-driven: after startup or a lost connection it retries a few times with
+//! back-off ([`WorkerTiming::retry_delays`], covers USB not being ready at logon), then sleeps
+//! until a command arrives. `Reconnect` (a controller was plugged in, the Config Tool path
+//! changed) and `Refresh` (the window's Refresh button) start a new round with an immediate try.
 
 use std::{
     thread,
@@ -13,17 +18,18 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use super::{VrsError, WheelbaseBackend};
 use crate::core::types::{VrsCmd, VrsReply};
 
-/// Worker timings; injectable so tests do not wait 10 s.
-#[derive(Debug, Clone, Copy)]
+/// Worker timings; injectable so tests do not wait for seconds.
+#[derive(Debug, Clone)]
 pub struct WorkerTiming {
-    /// Pause between connect attempts while the wheel base is missing (PLAN: 10 s).
-    pub retry_interval: Duration,
+    /// Delays between the connect attempts of one round (the first attempt is immediate, except
+    /// after a lost connection). After the last one the worker waits for a command.
+    pub retry_delays: Vec<Duration>,
 }
 
 impl Default for WorkerTiming {
     fn default() -> Self {
         Self {
-            retry_interval: Duration::from_secs(10),
+            retry_delays: [2, 5, 15, 30].map(Duration::from_secs).to_vec(),
         }
     }
 }
@@ -46,7 +52,8 @@ where
                 timing,
                 connected: false,
                 reported: None,
-                next_retry: Instant::now(),
+                next_retry: Some(Instant::now()),
+                retry_step: 0,
                 last_connect_error: None,
             }
             .run(&commands);
@@ -62,8 +69,11 @@ struct Worker {
     connected: bool,
     /// Last `Connection` value sent, to report changes only.
     reported: Option<bool>,
-    next_retry: Instant,
-    /// Last connect error logged, so a retry every 10 s does not repeat it.
+    /// Next connect attempt while disconnected (`None`: wait for a command).
+    next_retry: Option<Instant>,
+    /// How many delays of the current round are used up.
+    retry_step: usize,
+    /// Last connect error logged, so retries do not repeat it.
     last_connect_error: Option<String>,
 }
 
@@ -75,24 +85,28 @@ enum Flow {
 impl Worker {
     fn run(mut self, commands: &Receiver<VrsCmd>) {
         loop {
-            if !self.connected && Instant::now() >= self.next_retry && !self.try_connect() {
+            let retry_due = self.next_retry.is_some_and(|t| Instant::now() >= t);
+            if !self.connected && retry_due && !self.try_connect() {
                 return;
             }
-            // Connected: nothing is periodic, so sleep until a command arrives (`Shutdown` is a
-            // command too). Disconnected: wake up for the next connect attempt.
-            let cmd = if self.connected {
-                match commands.recv() {
+            // Sleep until a command arrives (`Shutdown` is a command too), or until the next
+            // connect attempt of the current round. Nothing else wakes the worker.
+            let retry_at = if self.connected {
+                None
+            } else {
+                self.next_retry
+            };
+            let cmd = match retry_at {
+                None => match commands.recv() {
                     Ok(cmd) => cmd,
                     Err(_) => return,
-                }
-            } else {
-                match commands
-                    .recv_timeout(self.next_retry.saturating_duration_since(Instant::now()))
+                },
+                Some(t) => match commands.recv_timeout(t.saturating_duration_since(Instant::now()))
                 {
                     Ok(cmd) => cmd,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
-                }
+                },
             };
             if let Flow::Stop = self.handle(cmd) {
                 return;
@@ -118,6 +132,7 @@ impl Worker {
     fn try_connect(&mut self) -> bool {
         match self.backend.connect() {
             Ok(()) => {
+                tracing::info!("VRS wheel base connected");
                 self.connected = true;
                 self.last_connect_error = None;
                 // Always announce a (re)connection, even if the last report was `true`.
@@ -127,16 +142,41 @@ impl Worker {
             Err(e) => {
                 let msg = e.to_string();
                 if self.last_connect_error.as_deref() != Some(msg.as_str()) {
-                    tracing::warn!("VRS connect failed (retrying every 10 s): {msg}");
+                    tracing::warn!("VRS connect failed: {msg}");
                     self.last_connect_error = Some(msg);
                 } else {
                     tracing::debug!("VRS connect failed: {msg}");
                 }
                 self.connected = false;
-                self.next_retry = Instant::now() + self.timing.retry_interval;
+                self.schedule_next_retry();
                 self.report_connection(false)
             }
         }
+    }
+
+    /// Next attempt of the current round, or none once its delays are used up.
+    fn schedule_next_retry(&mut self) {
+        match self.timing.retry_delays.get(self.retry_step) {
+            Some(delay) => {
+                self.next_retry = Some(Instant::now() + *delay);
+                self.retry_step += 1;
+            }
+            None => {
+                if self.next_retry.is_some() {
+                    tracing::info!(
+                        "VRS wheel base not available; waiting until a controller is plugged in \
+                         or Refresh is clicked"
+                    );
+                }
+                self.next_retry = None;
+            }
+        }
+    }
+
+    /// A new round of attempts starting with one right now (plug-in, Refresh, path change).
+    fn reconnect_now(&mut self) -> bool {
+        self.retry_step = 0;
+        self.try_connect()
     }
 
     fn send_lists(&mut self) -> bool {
@@ -172,7 +212,9 @@ impl Worker {
             tracing::warn!("VRS wheel base disconnected");
         }
         self.connected = false;
-        self.next_retry = Instant::now() + self.timing.retry_interval;
+        // A new round, starting after the first delay (an immediate try would fail anyway).
+        self.retry_step = 0;
+        self.schedule_next_retry();
         self.report_connection(false);
     }
 
@@ -186,6 +228,7 @@ impl Worker {
         let alive = match cmd {
             VrsCmd::Shutdown => return Flow::Stop,
             VrsCmd::Refresh => self.refresh(),
+            VrsCmd::Reconnect => self.connected || self.reconnect_now(),
             VrsCmd::ApplyProfile(name) => {
                 let (result, lost) = Self::text(self.backend.apply_profile(&name));
                 let sent = self.send(VrsReply::ProfileApplied { name, result });
@@ -213,7 +256,7 @@ impl Worker {
     /// `Refresh`: reconnect if needed, then resend everything.
     fn refresh(&mut self) -> bool {
         if !self.connected {
-            return self.try_connect();
+            return self.reconnect_now();
         }
         self.reported = None;
         self.report_connection(true) && self.send_lists()
@@ -318,9 +361,10 @@ mod tests {
         handle: thread::JoinHandle<()>,
     }
 
+    /// Plenty of short retries, so tests that unplug and replug see the worker reconnect.
     fn timing() -> WorkerTiming {
         WorkerTiming {
-            retry_interval: Duration::from_millis(30),
+            retry_delays: vec![Duration::from_millis(30); 200],
         }
     }
 
@@ -634,5 +678,63 @@ mod tests {
         assert_ne!(id_rx.recv_timeout(WAIT).unwrap(), main_thread);
         cmds.send(VrsCmd::Shutdown).unwrap();
         handle.join().unwrap();
+    }
+
+    fn start_with(backend: impl WheelbaseBackend + 'static, timing: WorkerTiming) -> Rig {
+        let (cmds, cmd_rx) = unbounded();
+        let (reply_tx, replies) = unbounded();
+        let handle = spawn(
+            move || Box::new(backend) as Box<dyn WheelbaseBackend>,
+            cmd_rx,
+            reply_tx,
+            timing,
+        );
+        Rig {
+            cmds,
+            replies,
+            handle,
+        }
+    }
+
+    #[test]
+    fn retries_stop_after_the_round_and_a_reconnect_starts_a_new_one() {
+        let (b, h) = test_backend(true);
+        let rig = start_with(
+            b,
+            WorkerTiming {
+                retry_delays: vec![Duration::from_millis(20); 3],
+            },
+        );
+        rig.expect_connection(false);
+        // Immediate try + 3 retries, then the worker waits.
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(h.connects.load(Ordering::SeqCst), 4);
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            h.connects.load(Ordering::SeqCst),
+            4,
+            "no more attempts: sleeping"
+        );
+
+        // The wheel base is plugged in: discovery sends Reconnect.
+        h.unplugged.store(false, Ordering::SeqCst);
+        rig.cmds.send(VrsCmd::Reconnect).unwrap();
+        rig.expect_connection(true);
+        rig.expect_lists();
+        assert_eq!(h.connects.load(Ordering::SeqCst), 5);
+        rig.shutdown();
+    }
+
+    #[test]
+    fn reconnect_is_ignored_while_connected() {
+        let (b, h) = test_backend(false);
+        let rig = start(b);
+        rig.expect_connection(true);
+        rig.expect_lists();
+        rig.cmds.send(VrsCmd::Reconnect).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(h.connects.load(Ordering::SeqCst), 1);
+        assert!(rig.replies.try_recv().is_err(), "nothing re-sent");
+        rig.shutdown();
     }
 }

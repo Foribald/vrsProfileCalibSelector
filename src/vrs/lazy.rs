@@ -1,10 +1,11 @@
 //! A backend that creates the real one on demand (Phase 2, Lead).
 //!
-//! The worker retries `connect()` every 10 s while the wheel base is missing. With the real SDK,
+//! The worker retries `connect()` while the wheel base is missing (a few back-off attempts, then
+//! on each plug-in event or Refresh). With the real SDK,
 //! "missing" also covers "the Config Tool is not installed yet" or "its SDK cannot be loaded".
 //! This wrapper retries creating the real backend inside `connect()`, so installing the Config
 //! Tool or fixing its path in the settings heals without restarting the app. The error is logged
-//! once per distinct message, not every 10 s.
+//! once per distinct message, not on every attempt.
 
 use super::{VrsError, WheelbaseBackend};
 use crate::core::types::ProfileList;

@@ -134,6 +134,9 @@ impl ProfileList {
 pub enum VrsCmd {
     /// Re-read the profile and calibration-profile lists (and connection state).
     Refresh,
+    /// A controller was plugged in or the SDK source changed: connect now if not connected
+    /// (ignored while connected).
+    Reconnect,
     ApplyProfile(String),
     /// Select an on-device calibration profile. `name` is the app's calibration name (echoed in
     /// the reply).
