@@ -31,9 +31,10 @@ pub const SLOT_COUNT: u32 = 16;
 /// Input poll period (PLAN §4.1).
 pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// Empty slots are re-scanned every this many polls (about 200 ms). Slots that already hold a
-/// device are read on every poll.
-const RESCAN_EVERY: u32 = 10;
+/// Empty slots are re-scanned every this many polls (about 5 s). Slots that already hold a
+/// device are read on every poll. A controller plugged in triggers a reload, after which the
+/// input thread starts with a full scan, so this is only a safety net.
+const RESCAN_EVERY: u32 = 250;
 
 /// Set by [`request_stop`]; makes the input thread exit.
 static STOP: AtomicBool = AtomicBool::new(false);

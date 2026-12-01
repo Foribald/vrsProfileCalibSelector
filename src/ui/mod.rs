@@ -3,6 +3,12 @@
 //! Tabs: General, Devices, Buttons, Profiles, Calibrations, Auto Profile, Auto Calibration,
 //! Overlay. Export/Import buttons use `Settings::save` / `Settings::import`.
 //!
+//! Window lifetime: the settings window (and its GPU renderer) only exists while it is open.
+//! Closing it ends the eframe run, which frees the renderer; the app then keeps running in the
+//! tray with a plain Win32 message loop on the main thread, and "Open settings" starts a new
+//! eframe run (eframe keeps its event loop between runs). With "minimize to tray" off, closing
+//! the window exits the app.
+//!
 //! Threading: everything here runs on the main thread. Anything slow (button capture, file
 //! dialogs, reading the wheel base) runs on a worker thread and reports back over a channel
 //! that is polled once per frame (see [`capture`]). Edits go to a draft copy of the settings;
@@ -18,10 +24,12 @@ pub mod tray;
 
 use eframe::egui;
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::PathBuf,
+    rc::Rc,
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -45,6 +53,7 @@ use self::{
 pub type OverlayPreviewFn = Arc<dyn Fn(OverlaySettings) + Send + Sync>;
 
 /// Everything the UI needs from the rest of the app.
+#[derive(Clone)]
 pub struct UiContext {
     pub settings: Arc<RwLock<Settings>>,
     pub shared: Arc<RwLock<SharedState>>,
@@ -58,7 +67,7 @@ pub struct UiContext {
     /// Create the tray icon; closing the window then only hides it. Without a tray the close
     /// button quits.
     pub enable_tray: bool,
-    /// Start with the window hidden (e.g. after an autostart); the tray opens it.
+    /// Start in the tray without opening the window (e.g. after an autostart).
     pub start_hidden: bool,
     /// Apply the "Start with Windows" setting to the registry Run key. The demo turns this
     /// off so it never touches the real machine configuration.
@@ -103,15 +112,48 @@ pub fn handle_cli(cli: &crate::cli::Cli) -> anyhow::Result<bool> {
 // ------------------------------------------------------------------------------ open requests
 
 static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
-static REPAINT: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+/// The open window's egui context (`None` while the app runs in the tray only).
+static WINDOW_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
+/// The main thread, which runs either the window or the tray-only message loop.
+static UI_THREAD: OnceLock<u32> = OnceLock::new();
+/// Thread message that wakes the tray-only loop.
+const WM_WAKE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x51;
 
 /// Ask the running UI to show its settings window. Callable from any thread; this is what a
 /// second app launch triggers through `platform::single_instance`.
 pub fn request_open_settings() {
     SHOW_REQUESTED.store(true, Ordering::SeqCst);
-    if let Some(ctx) = REPAINT.get() {
+    wake_ui();
+}
+
+/// Wake whichever loop owns the main thread: repaint the open window, or post a message to the
+/// tray-only loop.
+pub(crate) fn wake_ui() {
+    if let Some(ctx) = WINDOW_CTX
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
         ctx.request_repaint();
+        return;
     }
+    if let Some(&thread) = UI_THREAD.get() {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::PostThreadMessageW,
+        };
+        // SAFETY: posting a message without pointers to a thread id we recorded.
+        let _ = unsafe { PostThreadMessageW(thread, WM_WAKE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// How a window run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowOutcome {
+    /// Closed with "minimize to tray": keep running in the tray.
+    ToTray,
+    /// Exit the app.
+    Exit,
 }
 
 // ------------------------------------------------------------------------------ app state
@@ -132,13 +174,11 @@ struct SettingsApp {
     gate: PublishGate,
     tab: Tab,
     shared: SharedState,
-    tray: Option<Tray>,
-    /// Real exit requested (tray Exit): the next close is not turned into "hide".
-    quitting: bool,
-    hidden: bool,
-    /// Frames left in which a window that should start hidden is told again to stay hidden:
-    /// the first frame can show it despite `with_visible(false)`.
-    startup_hide_frames: u8,
+    tray: Option<Rc<Tray>>,
+    /// How this window run ends (read by [`run`] after eframe returns).
+    outcome: Rc<Cell<WindowOutcome>>,
+    /// The window is closing; do not handle the close request again.
+    closing: bool,
     paused: bool,
     last_shared_paused: bool,
     /// Cached state of the registry Run key (reading it every frame would be wasteful).
@@ -158,35 +198,22 @@ struct SettingsApp {
 }
 
 impl SettingsApp {
-    fn new(ui: UiContext, ctx: &egui::Context) -> Self {
+    fn new(ui: UiContext, tray: Option<Rc<Tray>>, outcome: Rc<Cell<WindowOutcome>>) -> Self {
         let initial = ui.settings.read().map(|s| s.clone()).unwrap_or_default();
-        let tray = if ui.enable_tray {
-            match Tray::new(ctx) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    tracing::warn!("no tray icon: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
         let shared = ui.shared.read().map(|s| s.clone()).unwrap_or_default();
         let paused = shared.paused;
-        let hidden = ui.start_hidden && tray.is_some();
         let autostart_registered = ui.manage_autostart && crate::platform::autostart::is_enabled();
         let mut app = Self {
             ui,
             draft: initial.clone(),
             published: initial,
             gate: PublishGate::new(Duration::from_millis(400)),
-            tab: Tab::General,
+            tab: Tab::Status,
             last_shared_paused: shared.paused,
             shared,
             tray,
-            quitting: false,
-            hidden,
-            startup_hide_frames: if hidden { 10 } else { 0 },
+            outcome,
+            closing: false,
             paused,
             autostart_registered,
             status: None,
@@ -299,13 +326,6 @@ impl SettingsApp {
     // ---- per-frame background work (also runs while the window is hidden)
 
     fn process_background(&mut self, ctx: &egui::Context) {
-        if self.startup_hide_frames > 0 {
-            self.startup_hide_frames -= 1;
-            if self.hidden {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                ctx.request_repaint_after(Duration::from_millis(50));
-            }
-        }
         // Snapshot of the engine state.
         if let Ok(s) = self.ui.shared.read() {
             self.shared = s.clone();
@@ -332,7 +352,7 @@ impl SettingsApp {
         if SHOW_REQUESTED.swap(false, Ordering::SeqCst) {
             self.show_window(ctx);
         }
-        let actions = self.tray.as_ref().map(Tray::drain).unwrap_or_default();
+        let actions = self.tray.as_ref().map(|t| t.drain()).unwrap_or_default();
         for action in actions {
             tracing::info!("tray action: {action:?}");
             match action {
@@ -348,22 +368,23 @@ impl SettingsApp {
     }
 
     fn show_window(&mut self, ctx: &egui::Context) {
-        self.hidden = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    fn hide_window(&mut self, ctx: &egui::Context) {
-        self.flush_pending();
-        self.hidden = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    /// Tray "Exit": close the window and end the app.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.prepare_close(WindowOutcome::Exit);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    fn quit(&mut self, ctx: &egui::Context) {
+    /// Save pending edits, stop a running capture, and record how this run ends.
+    fn prepare_close(&mut self, outcome: WindowOutcome) {
         self.flush_pending();
-        self.quitting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        self.cancel_capture();
+        self.outcome.set(outcome);
+        self.closing = true;
     }
 
     /// Save edits that are still waiting for the debounce, before the window goes away.
@@ -551,10 +572,15 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.tray.is_some() {
-            // Closing the window hides it; the app keeps running in the tray.
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.hide_window(&ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            // The window really closes (its renderer is freed). With "minimize to tray" the app
+            // keeps running in the tray; otherwise it exits.
+            let to_tray = self.tray.is_some() && self.draft.general.minimize_to_tray;
+            self.prepare_close(if to_tray {
+                WindowOutcome::ToTray
+            } else {
+                WindowOutcome::Exit
+            });
             return;
         }
 
@@ -589,14 +615,49 @@ fn wgpu_configuration() -> eframe::egui_wgpu::WgpuConfiguration {
     config
 }
 
-/// Run the settings window + tray on the **main thread** until the app exits.
+/// Run the UI on the **main thread** until the app exits: the settings window while it is open,
+/// the tray icon all the time (if enabled).
 pub fn run(ctx: UiContext) -> anyhow::Result<()> {
-    let (rgba, w, h) = tray::icon_rgba(64);
+    // SAFETY: no preconditions.
+    let _ = UI_THREAD.set(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() });
+    let tray = if ctx.enable_tray {
+        match Tray::new() {
+            Ok(t) => Some(Rc::new(t)),
+            Err(e) => {
+                tracing::warn!("no tray icon: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut open = !(ctx.start_hidden && tray.is_some());
+    loop {
+        if open || SHOW_REQUESTED.swap(false, Ordering::SeqCst) {
+            SHOW_REQUESTED.store(false, Ordering::SeqCst);
+            if run_window(ctx.clone(), tray.clone())? == WindowOutcome::Exit {
+                return Ok(());
+            }
+        }
+        let Some(tray) = &tray else {
+            return Ok(());
+        };
+        tracing::info!("settings window closed; running in the tray");
+        release_idle_memory();
+        match tray_loop(&ctx, tray) {
+            TrayLoopEnd::OpenSettings => open = true,
+            TrayLoopEnd::Exit => return Ok(()),
+        }
+    }
+}
+
+/// One run of the settings window, until it closes.
+fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOutcome> {
+    let (rgba, w, h) = tray::app_icon(64);
     let viewport = egui::ViewportBuilder::default()
         .with_title("VRS Profile & Calibration Selector")
         .with_inner_size([940.0, 660.0])
         .with_min_inner_size([780.0, 520.0])
-        .with_visible(!(ctx.start_hidden && ctx.enable_tray))
         .with_icon(egui::IconData {
             rgba,
             width: w,
@@ -605,15 +666,72 @@ pub fn run(ctx: UiContext) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport,
         wgpu_options: wgpu_configuration(),
+        run_and_return: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let outcome = Rc::new(Cell::new(WindowOutcome::Exit));
+    let app_outcome = Rc::clone(&outcome);
+    let result = eframe::run_native(
         "VrsProfileCalibSelector",
         options,
         Box::new(move |cc| {
-            let _ = REPAINT.set(cc.egui_ctx.clone());
-            Ok(Box::new(SettingsApp::new(ctx, &cc.egui_ctx)))
+            *WINDOW_CTX.lock().unwrap_or_else(|p| p.into_inner()) = Some(cc.egui_ctx.clone());
+            Ok(Box::new(SettingsApp::new(ctx, tray, app_outcome)))
         }),
-    )
-    .map_err(|e| anyhow::anyhow!("settings window failed: {e}"))
+    );
+    *WINDOW_CTX.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    result.map_err(|e| anyhow::anyhow!("settings window failed: {e}"))?;
+    Ok(outcome.get())
+}
+
+/// After the window closed: Direct3D and the graphics driver keep memory in the process once
+/// loaded. Ask Windows to page out what is not in use, so the tray-only app does not hold that
+/// RAM (Windows can reuse it; it is paged back in only if touched again).
+fn release_idle_memory() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    // SAFETY: (-1, -1) is the documented "trim as much as possible" request for this process.
+    let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+enum TrayLoopEnd {
+    OpenSettings,
+    Exit,
+}
+
+/// While the window is closed: a plain message loop (the tray icon's messages arrive here) until
+/// the user opens the settings or exits. Pause/Resume are handled here too.
+fn tray_loop(ctx: &UiContext, tray: &Tray) -> TrayLoopEnd {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+    };
+    loop {
+        if SHOW_REQUESTED.swap(false, Ordering::SeqCst) {
+            return TrayLoopEnd::OpenSettings;
+        }
+        for action in tray.drain() {
+            tracing::info!("tray action: {action:?}");
+            match action {
+                TrayAction::OpenSettings => return TrayLoopEnd::OpenSettings,
+                TrayAction::Exit => return TrayLoopEnd::Exit,
+                TrayAction::Pause | TrayAction::Resume => {
+                    let paused = action == TrayAction::Pause;
+                    let _ = ctx
+                        .events
+                        .send(EngineEvent::Ui(UiCommand::SetPaused(paused)));
+                    tray.set_paused(paused);
+                }
+            }
+        }
+        let mut msg = MSG::default();
+        // SAFETY: standard message loop on this thread; `msg` is a valid out pointer.
+        let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if got.0 <= 0 {
+            return TrayLoopEnd::Exit; // WM_QUIT or error
+        }
+        // SAFETY: `msg` was filled by GetMessageW.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
 }

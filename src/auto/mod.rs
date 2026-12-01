@@ -79,12 +79,27 @@ impl Detector {
     /// One poll with the current settings. Returns events in the order they must be handled.
     pub fn poll(&mut self, settings: &Settings) -> Vec<DetectEvent> {
         let mut events = Vec::new();
-        if let Some(processes) = (self.processes)() {
-            let tracked = games_to_track(settings, self.track_all);
+        let tracked = games_to_track(settings, self.track_all);
+        // No game to watch (auto profile off or no rule): skip the process snapshot. An empty
+        // list still lets games that were running be reported as stopped.
+        let processes = if tracked.is_empty() {
+            Some(HashSet::new())
+        } else {
+            (self.processes)()
+        };
+        if let Some(processes) = processes {
             events.extend(self.games.poll(&tracked, &processes, &self.game_signal));
         }
+        let wheels_wanted = self.track_all
+            || (settings.auto_calibration.enabled
+                && settings.auto_calibration.rules.iter().any(|r| r.enabled));
         if let Some(presence) = self.presence.as_mut() {
-            let connected: Vec<DeviceSignature> = presence();
+            // Same for wheels: no enabled auto-calibration rule, no scan.
+            let connected: Vec<DeviceSignature> = if wheels_wanted {
+                presence()
+            } else {
+                Vec::new()
+            };
             events.extend(
                 self.wheels
                     .poll(settings, &connected, self.find, self.track_all),
@@ -320,5 +335,45 @@ mod tests {
         drop(rx);
         // The next change (GameStopped) fails to send, which ends the thread.
         handle.join().expect("detect thread exits cleanly");
+    }
+
+    #[test]
+    fn nothing_is_scanned_when_no_rule_needs_it() {
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let scans = Arc::new(AtomicUsize::new(0));
+        let (snap, scan) = (snapshots.clone(), scans.clone());
+        let mut detector = Detector::new(
+            Box::new(move || {
+                snap.fetch_add(1, Ordering::SeqCst);
+                Some(HashSet::new())
+            }),
+            no_signal,
+            Some(Box::new(move || {
+                scan.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            })),
+            crate::input::signature::find,
+            false,
+        );
+        let settings = Settings::default(); // auto profile and auto calibration off
+        for _ in 0..3 {
+            assert!(detector.poll(&settings).is_empty());
+        }
+        assert_eq!(snapshots.load(Ordering::SeqCst), 0, "no process snapshot");
+        assert_eq!(scans.load(Ordering::SeqCst), 0, "no wheel scan");
+
+        let mut on = Settings::default();
+        on.auto_profile.enabled = true;
+        on.auto_profile.rules.push(ProfileRule {
+            enabled: true,
+            game_id: "lmu".into(),
+            profile: "P".into(),
+        });
+        detector.poll(&on);
+        assert_eq!(
+            snapshots.load(Ordering::SeqCst),
+            1,
+            "a rule needs the snapshot"
+        );
     }
 }

@@ -12,7 +12,11 @@ keyboard key) while you drive, without alt-tabbing.
 - **Auto profile:** applies a profile when iRacing or Le Mans Ultimate (or a game you add) starts.
 - **Auto calibration:** applies a calibration when a given wheel rim / controller is connected.
   Devices are recognised by their USB ids, so changing USB port does not matter.
-- Runs in the tray, optionally starts with Windows, settings in JSON with import/export.
+- **Status** page: the active profile and calibration at a glance; click one to switch.
+- Runs in the tray (closing the window keeps it running there, or exits it if you untick that
+  option), optionally starts with Windows, settings in JSON with import/export. The settings
+  window's graphics are released while it is closed, so the app idles in the tray at a few MB of
+  RAM and well under 1% of one CPU core.
 
 Built on what [vrs-profile-switcher](https://github.com/mariuskuzmin-ux/vrs-profile-switcher) found
 out about the VRS SDK.
@@ -27,7 +31,8 @@ out about the VRS SDK.
 
 ## Use
 
-1. Run `VrsProfileCalibSelector.exe`. The settings window opens; the tray icon stays when you close it.
+1. Run `VrsProfileCalibSelector.exe`. The settings window opens on the **Status** page; the tray icon
+   stays when you close it (unless "Closing the window keeps the app running in the tray" is off).
 2. **Devices:** tick your button box / rims. **Profiles** and **Calibrations:** tick and order what the
    buttons cycle through. **Buttons:** "Press to bind" a button (or a key) for each action.
 3. Optional: **Auto Profile**, **Auto Calibration**, **Overlay** position and size, **Start with Windows**.

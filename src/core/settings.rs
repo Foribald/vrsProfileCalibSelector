@@ -99,6 +99,9 @@ pub struct General {
     pub speak: bool,
     /// Override for the DirectForce Config Tool path (SDK source). `None` = default location.
     pub config_tool_exe: Option<String>,
+    /// Closing the settings window keeps the app running in the tray (on by default);
+    /// otherwise closing the window exits the app.
+    pub minimize_to_tray: bool,
 }
 
 impl Default for General {
@@ -108,6 +111,7 @@ impl Default for General {
             selection_timeout_ms: 5000,
             speak: false,
             config_tool_exe: None,
+            minimize_to_tray: true,
         }
     }
 }

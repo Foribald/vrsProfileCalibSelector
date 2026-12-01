@@ -1,4 +1,4 @@
-//! The eight settings tabs. Each tab edits `SettingsApp::draft`; saving and publishing happen
+//! The settings tabs (Status first). Each tab edits `SettingsApp::draft`; saving and publishing happen
 //! centrally in `ui::SettingsApp`.
 
 mod auto;
@@ -7,6 +7,7 @@ mod devices;
 mod general;
 mod lists;
 mod overlay;
+mod status;
 
 use eframe::egui;
 use eframe::egui::{Color32, RichText, Ui};
@@ -15,6 +16,7 @@ use super::SettingsApp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    Status,
     General,
     Devices,
     Buttons,
@@ -26,7 +28,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 8] = [
+    pub const ALL: [Tab; 9] = [
+        Tab::Status,
         Tab::General,
         Tab::Devices,
         Tab::Buttons,
@@ -39,6 +42,7 @@ impl Tab {
 
     pub fn title(self) -> &'static str {
         match self {
+            Tab::Status => "Status",
             Tab::General => "General",
             Tab::Devices => "Devices",
             Tab::Buttons => "Buttons",
@@ -54,6 +58,7 @@ impl Tab {
 impl SettingsApp {
     pub(super) fn tab_contents(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         match self.tab {
+            Tab::Status => self.status_tab(ui),
             Tab::General => self.general_tab(ui, ctx),
             Tab::Devices => self.devices_tab(ui, ctx),
             Tab::Buttons => self.buttons_tab(ui, ctx),

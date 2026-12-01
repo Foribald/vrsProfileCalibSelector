@@ -1,0 +1,634 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VRS DirectForce — Wheelbase Profiles</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'accent': '#E11D48',
+        'success': '#22C55E',
+        'warning': '#F59E0B',
+        'light-primary': '#B80035',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#E11D48',
+        'light-on-primary-container': '#FFFAF9',
+        'light-secondary': '#A83544',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FD7681',
+        'light-on-secondary-container': '#710920',
+        'light-tertiary': '#006855',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#00836C',
+        'light-on-tertiary-container': '#EEFFF7',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F9F9FF',
+        'light-on-background': '#191C23',
+        'light-surface': '#F9F9FF',
+        'light-surface-dim': '#D8D9E4',
+        'light-surface-bright': '#F9F9FF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F2F3FD',
+        'light-surface-container': '#ECEDF8',
+        'light-surface-container-high': '#E6E8F2',
+        'light-surface-container-highest': '#E0E2EC',
+        'light-on-surface': '#191C23',
+        'light-surface-variant': '#FFDADA',
+        'light-on-surface-variant': '#5C3F40',
+        'light-outline': '#906F70',
+        'light-outline-variant': '#E5BDBE',
+        'light-inverse-surface': '#2D3038',
+        'light-inverse-on-surface': '#EFF0FA',
+        'light-inverse-primary': '#FFB3B6',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#FFB3B6',
+        'dark-on-primary': '#68001A',
+        'dark-primary-container': '#E11D48',
+        'dark-on-primary-container': '#FFFAF9',
+        'dark-secondary': '#FFB3B6',
+        'dark-on-secondary': '#67001A',
+        'dark-secondary-container': '#8B1F30',
+        'dark-on-secondary-container': '#FF9DA3',
+        'dark-tertiary': '#74D8BD',
+        'dark-on-tertiary': '#00382D',
+        'dark-tertiary-container': '#00836C',
+        'dark-on-tertiary-container': '#EEFFF7',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#10131A',
+        'dark-on-background': '#E0E2EC',
+        'dark-surface': '#10131A',
+        'dark-surface-dim': '#10131A',
+        'dark-surface-bright': '#363941',
+        'dark-surface-container-lowest': '#0B0E15',
+        'dark-surface-container-low': '#191C23',
+        'dark-surface-container': '#1D2027',
+        'dark-surface-container-high': '#272A31',
+        'dark-surface-container-highest': '#32353C',
+        'dark-on-surface': '#E0E2EC',
+        'dark-surface-variant': '#5C3F40',
+        'dark-on-surface-variant': '#E5BDBE',
+        'dark-outline': '#AC8889',
+        'dark-outline-variant': '#5C3F40',
+        'dark-inverse-surface': '#E0E2EC',
+        'dark-inverse-on-surface': '#2D3038',
+        'dark-inverse-primary': '#BE0037',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Afacad Flux"', 'sans-serif'],
+        'headline': ['"Afacad Flux"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-lg': ['20px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '140ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Afacad+Flux:wght@600;700&amp;family=Instrument+Sans:wght@400;500;600&amp;family=Source+Code+Pro:wght@500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+
+  <div class="min-h-[1024px] flex flex-col lg:flex-row gap-gutter-md p-gutter-md max-w-[1440px] mx-auto" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Rounded Left Menu Sidebar -->
+    <aside class="w-full lg:w-[272px] shrink-0 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/30 dark:border-dark-outline-variant/30 p-gutter-md flex flex-col justify-between gap-gutter-lg">
+      <div class="flex flex-col gap-gutter-lg">
+        <!-- Brand Header -->
+        <div class="flex items-center justify-between px-gutter-sm pt-gutter-xs">
+          <div class="flex items-center gap-gutter-sm">
+            <div class="w-9 h-9 rounded-full bg-light-primary-container dark:bg-dark-primary-container flex items-center justify-center text-light-on-primary-container dark:text-dark-on-primary-container">
+              <span class="material-symbols-outlined text-title-lg" aria-hidden="true">speed</span>
+            </div>
+            <div class="flex flex-col">
+              <span class="font-headline text-title-lg leading-none text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-lg">VRS</span>
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">DirectForce Pro</span>
+            </div>
+          </div>
+          <!-- COMPONENT: badge-dot -->
+          <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="Wheelbase online" class="inline-block w-2.5 h-2.5 rounded-full bg-light-tertiary dark:bg-dark-tertiary"></span>
+        </div>
+
+        <!-- Highlight Button in Menu -->
+        <div class="px-gutter-xs">
+          <!-- COMPONENT: button-with-icon -->
+          <button id="btn-new-profile" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container hover:opacity-90 active:scale-[0.98] transition-all duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">add</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">New Profile</span>
+          </button>
+        </div>
+
+        <!-- Rounded Pill Navigation Items -->
+        <nav aria-label="Primary navigation" class="flex flex-col gap-gutter-xs">
+          <a href="#profiles" class="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant/50 dark:border-dark-outline-variant/50 transition-colors duration-state-change">
+            <span class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">tune</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Profiles</span>
+            </span>
+            <!-- COMPONENT: badge-numeric -->
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="inline-flex items-center justify-center px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-mono tabular-nums">
+              <span data-design-text-token="label-sm" class="text-label-sm">4</span>
+            </span>
+          </a>
+
+          <a href="#bindings" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-full text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">gamepad</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Button Bindings</span>
+          </a>
+
+          <a href="#telemetry" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-full text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">monitoring</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Torque Telemetry</span>
+          </a>
+
+          <a href="#calibration" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-full text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">explore</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Calibration</span>
+          </a>
+
+          <a href="#firmware" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-full text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">memory</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Firmware &amp; USB</span>
+          </a>
+        </nav>
+      </div>
+
+      <!-- Bottom Hardware Status Pill -->
+      <div class="rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-md border border-light-outline-variant/30 dark:border-dark-outline-variant/30 flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-xs">
+          <!-- COMPONENT: badge-status -->
+          <span data-component-id="badge-status" data-component-type="badge" data-component-variant="status" role="status" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-tertiary-container/20 dark:bg-dark-tertiary-container/25 text-light-tertiary dark:text-dark-tertiary border border-light-tertiary/30 dark:border-dark-tertiary/30">
+            <span class="w-2 h-2 rounded-full bg-light-tertiary dark:bg-dark-tertiary" aria-hidden="true"></span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">DFP20 Connected</span>
+          </span>
+        </div>
+        <div class="flex items-center justify-between text-light-outline dark:text-dark-outline">
+          <span class="font-body text-body-sm" data-design-text-token="body-sm">Active Slot</span>
+          <span id="sidebar-active-profile" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">iRacing GT3</span>
+        </div>
+        <div class="flex items-center justify-between text-light-outline dark:text-dark-outline">
+          <span class="font-body text-body-sm" data-design-text-token="body-sm">Switch Key</span>
+          <span id="sidebar-active-btn" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums" data-design-text-token="mono-sm">BTN 14</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 flex flex-col gap-gutter-lg p-gutter-sm lg:p-gutter-md">
+
+      <!-- Top Header -->
+      <header class="flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-xs">
+          <h1 class="font-headline text-display-lg-mobile lg:text-display-lg text-light-on-surface dark:text-dark-on-surface text-balance" data-design-text-token="display-lg">
+            Wheelbase Profiles
+          </h1>
+          <p class="font-body text-body-md text-light-outline dark:text-dark-outline text-pretty" data-design-text-token="body-md">
+            Switch DirectForce Pro 20 profiles and bind a steering wheel button for instant on-track changes.
+          </p>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <span id="apply-toast" class="hidden font-mono text-mono-sm text-light-tertiary dark:text-dark-tertiary px-gutter-md py-gutter-xs rounded-full bg-light-tertiary-container/20 dark:bg-dark-tertiary-container/25" data-design-text-token="mono-sm">
+            Synced to DFP20
+          </span>
+          <!-- COMPONENT: button-secondary -->
+          <button id="btn-reset-profile" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest active:scale-[0.98] transition-all duration-state-change ease-state-change">
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Reset Defaults</span>
+          </button>
+
+          <!-- COMPONENT: button-primary -->
+          <button id="btn-apply-profile" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container hover:opacity-90 active:scale-[0.98] transition-all duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Apply to Wheelbase</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Profile Selector Grid -->
+      <section aria-label="Saved wheelbase profiles" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h2 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="headline-md">Saved Profiles</h2>
+          <span class="font-mono text-mono-sm text-light-outline dark:text-dark-outline tabular-nums" data-design-text-token="mono-sm">4 of 8 hardware slots used</span>
+        </div>
+
+        <div id="profile-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md items-stretch">
+          <!-- Profile 1 (Active) -->
+          <div role="button" tabindex="0" data-profile-id="gt3" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="profile-card h-full rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-md border-2 border-accent cursor-pointer transition-colors duration-state-change flex flex-col justify-between gap-gutter-md">
+            <header class="flex items-start justify-between gap-gutter-sm">
+              <div class="flex flex-col gap-gutter-xs">
+                <h3 class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-lg">iRacing GT3</h3>
+                <p class="font-mono text-mono-sm text-light-outline dark:text-dark-outline tabular-nums text-balance" data-design-text-token="mono-sm">540° · 14.5 Nm</p>
+              </div>
+              <span class="profile-active-pill px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">Active</span>
+            </header>
+            <div class="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant/30 dark:border-dark-outline-variant/30">
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Wheel Trigger</span>
+              <span class="profile-btn-tag font-mono text-mono-sm text-light-tertiary dark:text-dark-tertiary tabular-nums" data-design-text-token="mono-sm">BTN 14</span>
+            </div>
+          </div>
+
+          <!-- Profile 2 -->
+          <div role="button" tabindex="0" data-profile-id="formula" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="profile-card h-full rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-md border border-light-outline-variant/40 dark:border-dark-outline-variant/40 hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high cursor-pointer transition-colors duration-state-change flex flex-col justify-between gap-gutter-md">
+            <header class="flex items-start justify-between gap-gutter-sm">
+              <div class="flex flex-col gap-gutter-xs">
+                <h3 class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-lg">Formula Open</h3>
+                <p class="font-mono text-mono-sm text-light-outline dark:text-dark-outline tabular-nums text-balance" data-design-text-token="mono-sm">360° · 18.0 Nm</p>
+              </div>
+              <span class="profile-active-pill hidden px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">Active</span>
+            </header>
+            <div class="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant/30 dark:border-dark-outline-variant/30">
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Wheel Trigger</span>
+              <span class="profile-btn-tag font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">BTN 15</span>
+            </div>
+          </div>
+
+          <!-- Profile 3 -->
+          <div role="button" tabindex="0" data-profile-id="rally" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="profile-card h-full rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-md border border-light-outline-variant/40 dark:border-dark-outline-variant/40 hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high cursor-pointer transition-colors duration-state-change flex flex-col justify-between gap-gutter-md">
+            <header class="flex items-start justify-between gap-gutter-sm">
+              <div class="flex flex-col gap-gutter-xs">
+                <h3 class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-lg">Rally &amp; Dirt</h3>
+                <p class="font-mono text-mono-sm text-light-outline dark:text-dark-outline tabular-nums text-balance" data-design-text-token="mono-sm">720° · 11.0 Nm</p>
+              </div>
+              <span class="profile-active-pill hidden px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">Active</span>
+            </header>
+            <div class="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant/30 dark:border-dark-outline-variant/30">
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Wheel Trigger</span>
+              <span class="profile-btn-tag font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">BTN 16</span>
+            </div>
+          </div>
+
+          <!-- Profile 4 -->
+          <div role="button" tabindex="0" data-profile-id="drift" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="profile-card h-full rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-md border border-light-outline-variant/40 dark:border-dark-outline-variant/40 hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high cursor-pointer transition-colors duration-state-change flex flex-col justify-between gap-gutter-md">
+            <header class="flex items-start justify-between gap-gutter-sm">
+              <div class="flex flex-col gap-gutter-xs">
+                <h3 class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-lg">Drift Street</h3>
+                <p class="font-mono text-mono-sm text-light-outline dark:text-dark-outline tabular-nums text-balance" data-design-text-token="mono-sm">900° · 9.5 Nm</p>
+              </div>
+              <span class="profile-active-pill hidden px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">Active</span>
+            </header>
+            <div class="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant/30 dark:border-dark-outline-variant/30">
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Wheel Trigger</span>
+              <span class="profile-btn-tag font-mono text-mono-sm text-light-outline dark:text-dark-outline tabular-nums" data-design-text-token="mono-sm">Unbound</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Two-Column Tuning & Button Binding Workspace -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-gutter-lg items-start">
+
+        <!-- Left 7 cols: Force Feedback & Steering Tuning -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="xl:col-span-7 rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-lg border border-light-outline-variant/40 dark:border-dark-outline-variant/40 flex flex-col gap-gutter-lg">
+          <header class="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div>
+              <h2 id="tuning-profile-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="headline-md">iRacing GT3 — FFB Tuning</h2>
+              <p class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">DirectForce Pro 20 Nm motor output and steering lock</p>
+            </div>
+            <span class="font-mono text-mono-sm px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">1000 Hz USB</span>
+          </header>
+
+          <!-- Steering Angle Quick Presets -->
+          <div class="flex flex-wrap items-center justify-between gap-gutter-sm p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Rotation Presets</span>
+            <div class="flex items-center gap-gutter-xs">
+              <button type="button" data-angle="360" class="angle-preset px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-outline dark:text-dark-outline font-mono text-mono-sm hover:text-light-on-surface dark:hover:text-dark-on-surface tabular-nums">360°</button>
+              <button type="button" data-angle="540" class="angle-preset px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-mono text-mono-sm tabular-nums">540°</button>
+              <button type="button" data-angle="720" class="angle-preset px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-outline dark:text-dark-outline font-mono text-mono-sm hover:text-light-on-surface dark:hover:text-dark-on-surface tabular-nums">720°</button>
+              <button type="button" data-angle="900" class="angle-preset px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-outline dark:text-dark-outline font-mono text-mono-sm hover:text-light-on-surface dark:hover:text-dark-on-surface tabular-nums">900°</button>
+            </div>
+          </div>
+
+          <!-- 2x2 Continuous FFB Sliders -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+            <!-- COMPONENT: slider-continuous -->
+            <label data-component-id="slider-continuous" data-component-type="slider" data-component-variant="continuous" class="flex flex-col gap-gutter-sm p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+              <div class="flex items-center justify-between">
+                <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Steering Angle</span>
+                <span id="val-angle" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums" data-design-text-token="mono-sm">540 deg</span>
+              </div>
+              <input id="slider-angle" type="range" min="180" max="1080" value="540" step="10" class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest accent-accent cursor-pointer">
+            </label>
+
+            <label data-component-id="slider-continuous" data-component-type="slider" data-component-variant="continuous" class="flex flex-col gap-gutter-sm p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+              <div class="flex items-center justify-between">
+                <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Max Force</span>
+                <span id="val-force" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums" data-design-text-token="mono-sm">14.5 Nm (73%)</span>
+              </div>
+              <input id="slider-force" type="range" min="10" max="100" value="73" step="1" class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest accent-accent cursor-pointer">
+            </label>
+
+            <label data-component-id="slider-continuous" data-component-type="slider" data-component-variant="continuous" class="flex flex-col gap-gutter-sm p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+              <div class="flex items-center justify-between">
+                <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Damping</span>
+                <span id="val-damping" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">12%</span>
+              </div>
+              <input id="slider-damping" type="range" min="0" max="100" value="12" step="1" class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest accent-accent cursor-pointer">
+            </label>
+
+            <label data-component-id="slider-continuous" data-component-type="slider" data-component-variant="continuous" class="flex flex-col gap-gutter-sm p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+              <div class="flex items-center justify-between">
+                <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Friction</span>
+                <span id="val-friction" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">6%</span>
+              </div>
+              <input id="slider-friction" type="range" min="0" max="100" value="6" step="1" class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest accent-accent cursor-pointer">
+            </label>
+          </div>
+
+          <!-- Discrete Smoothing Filter -->
+          <label data-component-id="slider-discrete" data-component-type="slider" data-component-variant="discrete" class="flex flex-col gap-gutter-sm p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <div class="flex items-center justify-between">
+              <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Smoothing Filter</span>
+              <span id="val-smoothing" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">Level 2</span>
+            </div>
+            <input id="slider-smoothing" type="range" min="0" max="5" value="2" step="1" list="smoothing-ticks" class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest accent-accent cursor-pointer">
+            <datalist id="smoothing-ticks">
+              <option value="0" label="0"></option>
+              <option value="1" label="1"></option>
+              <option value="2" label="2"></option>
+              <option value="3" label="3"></option>
+              <option value="4" label="4"></option>
+              <option value="5" label="5"></option>
+            </datalist>
+          </label>
+        </article>
+
+        <!-- Right 5 cols: Define Button to Switch Profile -->
+        <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="xl:col-span-5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container p-gutter-lg border border-light-outline-variant/40 dark:border-dark-outline-variant/40 flex flex-col gap-gutter-lg">
+          <header class="flex items-start justify-between gap-gutter-sm">
+            <div>
+              <h2 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="headline-md">Button-to-Profile Switch</h2>
+              <p class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Define a steering wheel button to activate or cycle this profile</p>
+            </div>
+            <span class="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">radio_button_checked</span>
+          </header>
+
+          <!-- Current Binding Display -->
+          <div id="binding-box" class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md border border-light-outline-variant/40 dark:border-dark-outline-variant/40 flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between">
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Assigned Input</span>
+              <span id="binding-device" class="font-mono text-mono-sm text-light-outline dark:text-dark-outline" data-design-text-token="mono-sm">VRS Formula Pro</span>
+            </div>
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <span id="binding-keycap" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-tertiary dark:text-dark-tertiary font-mono text-mono-lg tabular-nums" data-design-text-token="mono-lg">
+                BTN 14
+              </span>
+              <button id="btn-clear-bind" type="button" class="font-label text-label-sm text-light-outline dark:text-dark-outline hover:text-light-error dark:hover:text-dark-error transition-colors">
+                <span data-design-text-token="label-sm">Clear</span>
+              </button>
+            </div>
+            <p id="binding-hint" class="hidden font-body text-body-sm text-light-primary dark:text-dark-primary" data-design-text-token="body-sm">
+              Listening... Press any keyboard key or tap a wheel input below to bind.
+            </p>
+          </div>
+
+          <!-- Interactive Listen Button + Quick Test Inputs -->
+          <div class="flex flex-col gap-gutter-sm">
+            <button id="btn-listen-input" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container hover:opacity-90 active:scale-[0.98] transition-all duration-state-change ease-state-change">
+              <span class="material-symbols-outlined text-title-lg" aria-hidden="true">sensors</span>
+              <span id="listen-btn-label" class="font-label text-label-lg" data-design-text-token="label-lg">Bind Wheel Button</span>
+            </button>
+
+            <div class="flex flex-col gap-gutter-xs pt-gutter-xs">
+              <span class="font-body text-body-sm text-light-outline dark:text-dark-outline" data-design-text-token="body-sm">Test Wheel Inputs</span>
+              <div class="grid grid-cols-4 gap-gutter-xs">
+                <button type="button" data-sim-btn="BTN 11" class="sim-wheel-btn px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest whitespace-nowrap">BTN 11</button>
+                <button type="button" data-sim-btn="BTN 12" class="sim-wheel-btn px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest whitespace-nowrap">BTN 12</button>
+                <button type="button" data-sim-btn="BTN 14" class="sim-wheel-btn px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest whitespace-nowrap">BTN 14</button>
+                <button type="button" data-sim-btn="BTN 15" class="sim-wheel-btn px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest whitespace-nowrap">BTN 15</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Trigger Behavior -->
+          <div class="flex flex-col gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant/30 dark:border-dark-outline-variant/30">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Switch Behavior</span>
+            <div class="grid grid-cols-2 gap-gutter-sm">
+              <button type="button" data-mode="direct" class="mode-pill px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface border border-accent font-label text-label-sm">
+                <span data-design-text-token="label-sm">Direct Select</span>
+              </button>
+              <button type="button" data-mode="cycle" class="mode-pill px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-outline dark:text-dark-outline border border-light-outline-variant/40 dark:border-dark-outline-variant/40 font-label text-label-sm">
+                <span data-design-text-token="label-sm">Cycle Rotation</span>
+              </button>
+            </div>
+          </div>
+        </article>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const profiles = {
+        gt3: { name: 'iRacing GT3', angle: 540, force: 73, damping: 12, friction: 6, smoothing: 2, btn: 'BTN 14' },
+        formula: { name: 'Formula Open', angle: 360, force: 90, damping: 8, friction: 4, smoothing: 1, btn: 'BTN 15' },
+        rally: { name: 'Rally & Dirt', angle: 720, force: 55, damping: 24, friction: 14, smoothing: 3, btn: 'BTN 16' },
+        drift: { name: 'Drift Street', angle: 900, force: 48, damping: 18, friction: 10, smoothing: 2, btn: 'Unbound' }
+      };
+
+      let activeId = 'gt3';
+      let listening = false;
+
+      const sliderAngle = document.getElementById('slider-angle');
+      const sliderForce = document.getElementById('slider-force');
+      const sliderDamping = document.getElementById('slider-damping');
+      const sliderFriction = document.getElementById('slider-friction');
+      const sliderSmoothing = document.getElementById('slider-smoothing');
+
+      const valAngle = document.getElementById('val-angle');
+      const valForce = document.getElementById('val-force');
+      const valDamping = document.getElementById('val-damping');
+      const valFriction = document.getElementById('val-friction');
+      const valSmoothing = document.getElementById('val-smoothing');
+
+      const tuningTitle = document.getElementById('tuning-profile-title');
+      const sidebarProfile = document.getElementById('sidebar-active-profile');
+      const sidebarBtn = document.getElementById('sidebar-active-btn');
+      const bindingKeycap = document.getElementById('binding-keycap');
+      const bindingHint = document.getElementById('binding-hint');
+      const listenLabel = document.getElementById('listen-btn-label');
+      const applyToast = document.getElementById('apply-toast');
+
+      function updateReadouts() {
+        const p = profiles[activeId];
+        valAngle.textContent = p.angle + ' deg';
+        const nm = ((p.force / 100) * 20).toFixed(1);
+        valForce.textContent = nm + ' Nm (' + p.force + '%)';
+        valDamping.textContent = p.damping + '%';
+        valFriction.textContent = p.friction + '%';
+        valSmoothing.textContent = 'Level ' + p.smoothing;
+
+        document.querySelectorAll('.angle-preset').forEach((btn) => {
+          const isMatch = Number(btn.dataset.angle) === p.angle;
+          btn.classList.toggle('bg-light-primary-container', isMatch);
+          btn.classList.toggle('dark:bg-dark-primary-container', isMatch);
+          btn.classList.toggle('text-light-on-primary-container', isMatch);
+          btn.classList.toggle('dark:text-dark-on-primary-container', isMatch);
+          btn.classList.toggle('bg-light-surface-container-high', !isMatch);
+          btn.classList.toggle('dark:bg-dark-surface-container-high', !isMatch);
+          btn.classList.toggle('text-light-outline', !isMatch);
+          btn.classList.toggle('dark:text-dark-outline', !isMatch);
+        });
+      }
+
+      function selectProfile(id) {
+        activeId = id;
+        const p = profiles[id];
+        tuningTitle.textContent = p.name + ' — FFB Tuning';
+        sidebarProfile.textContent = p.name;
+        sidebarBtn.textContent = p.btn;
+        bindingKeycap.textContent = p.btn;
+
+        sliderAngle.value = p.angle;
+        sliderForce.value = p.force;
+        sliderDamping.value = p.damping;
+        sliderFriction.value = p.friction;
+        sliderSmoothing.value = p.smoothing;
+
+        document.querySelectorAll('.profile-card').forEach((card) => {
+          const isActive = card.dataset.profileId === id;
+          card.classList.toggle('border-2', isActive);
+          card.classList.toggle('border-accent', isActive);
+          card.classList.toggle('border', !isActive);
+          const pill = card.querySelector('.profile-active-pill');
+          if (pill) pill.classList.toggle('hidden', !isActive);
+        });
+
+        updateReadouts();
+      }
+
+      document.querySelectorAll('.profile-card').forEach((card) => {
+        card.addEventListener('click', () => selectProfile(card.dataset.profileId));
+      });
+
+      document.querySelectorAll('.angle-preset').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          profiles[activeId].angle = Number(btn.dataset.angle);
+          sliderAngle.value = profiles[activeId].angle;
+          updateReadouts();
+        });
+      });
+
+      sliderAngle.addEventListener('input', (e) => { profiles[activeId].angle = Number(e.target.value); updateReadouts(); });
+      sliderForce.addEventListener('input', (e) => { profiles[activeId].force = Number(e.target.value); updateReadouts(); });
+      sliderDamping.addEventListener('input', (e) => { profiles[activeId].damping = Number(e.target.value); updateReadouts(); });
+      sliderFriction.addEventListener('input', (e) => { profiles[activeId].friction = Number(e.target.value); updateReadouts(); });
+      sliderSmoothing.addEventListener('input', (e) => { profiles[activeId].smoothing = Number(e.target.value); updateReadouts(); });
+
+      function setListening(state) {
+        listening = state;
+        bindingHint.classList.toggle('hidden', !state);
+        listenLabel.textContent = state ? 'Listening for Input...' : 'Bind Wheel Button';
+      }
+
+      function assignButton(label) {
+        profiles[activeId].btn = label;
+        bindingKeycap.textContent = label;
+        sidebarBtn.textContent = label;
+        const activeCard = document.querySelector(`.profile-card[data-profile-id="${activeId}"] .profile-btn-tag`);
+        if (activeCard) activeCard.textContent = label;
+        setListening(false);
+      }
+
+      document.getElementById('btn-listen-input').addEventListener('click', () => setListening(!listening));
+      document.getElementById('btn-clear-bind').addEventListener('click', () => assignButton('Unbound'));
+
+      document.querySelectorAll('.sim-wheel-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (listening) {
+            assignButton(btn.dataset.simBtn);
+          } else {
+            const matched = Object.keys(profiles).find((k) => profiles[k].btn === btn.dataset.simBtn);
+            if (matched) selectProfile(matched);
+          }
+        });
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (listening) {
+          e.preventDefault();
+          assignButton('KEY ' + e.key.toUpperCase());
+        }
+      });
+
+      document.getElementById('btn-apply-profile').addEventListener('click', () => {
+        applyToast.classList.remove('hidden');
+        setTimeout(() => applyToast.classList.add('hidden'), 2200);
+      });
+
+      document.querySelectorAll('.mode-pill').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          document.querySelectorAll('.mode-pill').forEach((p) => {
+            p.classList.remove('border-accent', 'bg-light-surface-container-highest', 'dark:bg-dark-surface-container-highest', 'text-light-on-surface', 'dark:text-dark-on-surface');
+            p.classList.add('bg-light-surface-container-low', 'dark:bg-dark-surface-container-low', 'text-light-outline', 'dark:text-dark-outline');
+          });
+          pill.classList.add('border-accent', 'bg-light-surface-container-highest', 'dark:bg-dark-surface-container-highest', 'text-light-on-surface', 'dark:text-dark-on-surface');
+          pill.classList.remove('bg-light-surface-container-low', 'dark:bg-dark-surface-container-low', 'text-light-outline', 'dark:text-dark-outline');
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

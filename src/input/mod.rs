@@ -1,6 +1,7 @@
 //! Controller input and device discovery (PLAN §3.6, §3.7). **Owner: Agent B.**
 
 pub mod discovery;
+pub mod hotplug;
 pub mod keyboard;
 pub mod signature;
 pub mod winmm;
@@ -121,8 +122,24 @@ pub fn discover_devices() -> Vec<DiscoveredDevice> {
 /// every 2 s. Two identical devices appear twice. WinMM exposes no serial number, so these
 /// signatures never carry one; `signature::matches` accepts that.
 pub fn connected_signatures() -> Vec<DeviceSignature> {
-    let _guard = winmm::joystick_lock();
-    winmm::connected_signatures_from(&mut winmm::Win32Joy)
+    // Controllers only change when one is plugged in or removed, which reloads the joystick list
+    // (new generation). Re-read anyway every 30 s as a safety net.
+    static CACHE: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<DeviceSignature>)>> =
+        std::sync::Mutex::new(None);
+    let generation = winmm::joystick_generation();
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((cached_gen, at, list)) = cache.as_ref()
+        && *cached_gen == generation
+        && at.elapsed() < Duration::from_secs(30)
+    {
+        return list.clone();
+    }
+    let list = {
+        let _guard = winmm::joystick_lock();
+        winmm::connected_signatures_from(&mut winmm::Win32Joy)
+    };
+    *cache = Some((generation, std::time::Instant::now(), list.clone()));
+    list
 }
 
 /// A controller was plugged in or removed (seen by the HID discovery): make WinMM, which the

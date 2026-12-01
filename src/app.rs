@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crossbeam_channel::{Sender, unbounded};
@@ -40,8 +40,14 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_millis(100);
-/// Device discovery for the window, and hot-plug detection for WinMM (see the discovery thread).
-const DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
+/// Device list refresh when no plug/unplug event arrives (the events do the real work).
+const DISCOVERY_FALLBACK: Duration = Duration::from_secs(60);
+/// Polling interval if Windows' device notifications are unavailable.
+const DISCOVERY_POLL: Duration = Duration::from_secs(2);
+/// After a plug/unplug event: wait for the burst of events to settle, then reload; reload once
+/// more a little later in case the joystick driver was still setting the device up.
+const HOTPLUG_SETTLE: Duration = Duration::from_millis(600);
+const HOTPLUG_RECHECK: Duration = Duration::from_secs(3);
 /// How long shutdown waits for each thread before giving up on it.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -149,36 +155,7 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
     let discovery_join = spawn_named("discovery", {
         let shared = shared.clone();
         let stop = stop.clone();
-        move || {
-            let mut connected_before: Option<Vec<DeviceSignature>> = None;
-            while !stop.load(Ordering::SeqCst) {
-                let devices = input::discover_devices();
-                // A controller plugged in or removed: WinMM only sees it after a reload.
-                let mut connected: Vec<DeviceSignature> = devices
-                    .iter()
-                    .filter(|d| d.connected)
-                    .map(|d| d.signature.clone())
-                    .collect();
-                connected
-                    .sort_by(|a, b| (&a.vid, &a.pid, &a.serial).cmp(&(&b.vid, &b.pid, &b.serial)));
-                if connected_before
-                    .as_ref()
-                    .is_some_and(|before| *before != connected)
-                {
-                    tracing::info!("controllers changed; reloading the joystick list");
-                    input::reload_joysticks();
-                }
-                connected_before = Some(connected);
-                shared.write().unwrap_or_else(|p| p.into_inner()).devices = devices;
-                // Sleep in small steps so shutdown is quick.
-                for _ in 0..(DISCOVERY_INTERVAL.as_millis() / 100) {
-                    if stop.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
+        move || run_discovery(&shared, &stop)
     });
 
     let engine_join = spawn_named("engine", {
@@ -223,6 +200,78 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
     drop(detect_join);
     drop(instance);
     ui_result
+}
+
+/// Keeps the device list in the window up to date and makes WinMM (buttons, wheel presence) see
+/// controllers plugged in after start. Driven by Windows' device notifications; falls back to
+/// polling if they are unavailable.
+fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &AtomicBool) {
+    let (events_tx, events) = crossbeam_channel::unbounded::<()>();
+    let watcher = match input::hotplug::HotplugWatcher::start(events_tx) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            tracing::warn!("no device notifications ({e}); polling every 2 s instead");
+            None
+        }
+    };
+    let refresh_every = if watcher.is_some() {
+        DISCOVERY_FALLBACK
+    } else {
+        DISCOVERY_POLL
+    };
+
+    let mut connected_before: Option<Vec<DeviceSignature>> = None;
+    let mut next_scan = Instant::now();
+    let mut settle_at: Option<Instant> = None;
+    let mut recheck_at: Option<Instant> = None;
+    while !stop.load(Ordering::SeqCst) {
+        // Sleep until an event arrives or the next scan is due (at most 1 s, which bounds how
+        // long shutdown takes).
+        let due = [Some(next_scan), settle_at, recheck_at]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(next_scan);
+        let wait = due
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(1));
+        if events.recv_timeout(wait).is_ok() {
+            while events.try_recv().is_ok() {}
+            let now = Instant::now();
+            settle_at = Some(now + HOTPLUG_SETTLE);
+            recheck_at = Some(now + HOTPLUG_SETTLE + HOTPLUG_RECHECK);
+        }
+        let now = Instant::now();
+        let hotplug = settle_at.is_some_and(|t| now >= t) || recheck_at.is_some_and(|t| now >= t);
+        if !hotplug && now < next_scan {
+            continue;
+        }
+        if settle_at.is_some_and(|t| now >= t) {
+            settle_at = None;
+        } else if recheck_at.is_some_and(|t| now >= t) {
+            recheck_at = None;
+        }
+        next_scan = now + refresh_every;
+
+        let devices = input::discover_devices();
+        let mut connected: Vec<DeviceSignature> = devices
+            .iter()
+            .filter(|d| d.connected)
+            .map(|d| d.signature.clone())
+            .collect();
+        connected.sort_by(|a, b| (&a.vid, &a.pid, &a.serial).cmp(&(&b.vid, &b.pid, &b.serial)));
+        let changed = connected_before
+            .as_ref()
+            .is_some_and(|before| *before != connected);
+        // WinMM only sees a controller plugged in after start once it reloads.
+        if hotplug || changed {
+            tracing::info!("controllers changed; reloading the joystick list");
+            input::reload_joysticks();
+        }
+        connected_before = Some(connected);
+        shared.write().unwrap_or_else(|p| p.into_inner()).devices = devices;
+    }
+    drop(watcher);
 }
 
 /// The backend the VRS worker owns: the mock, or the real SDK created on demand (so a missing

@@ -35,7 +35,11 @@ technical list, with what each failure means, is in `docs/sdk-findings.md` §7.
 
 Start it normally (double-click). The settings window opens and a tray icon appears.
 
-1. **General tab:** "Connected" and the number of profiles appear within about 10 s.
+1. **Status tab** (opens first): "Wheel base connected" within about 10 s, the active profile and
+   calibration shown in large type. Clicking another profile or calibration switches to it.
+1b. **General tab:** "Closing the window keeps the app running in the tray" is ticked. Close the
+   window with X: the app stays in the tray (double-click the tray icon to reopen). Untick it, close
+   again: the app exits. Tick it again afterwards.
 2. **Devices tab:** your button box / rims are listed. Tick the ones you use. Use "Identify by pressing a
    button" if one is missing.
 3. **Profiles tab:** tick and order the profiles the button should cycle through.
@@ -56,8 +60,9 @@ Start it normally (double-click). The settings window opens and a tray icon appe
 9. **Auto calibration:** switch it on and add a rule per rim. Swap rims: the matching calibration is
    applied within about 4 s.
 10. **Plugging a controller while the app runs:** with the app running, plug in a wheel / button box
-    that was not connected at start. Within about 2 s "Press to bind" detects its buttons, and its
-    existing bindings work. The log shows "joystick list reloaded".
+    that was not connected at start. Within about 1 s "Press to bind" detects its buttons, and its
+    existing bindings work. The log shows "controllers changed; reloading the joystick list"
+    (Windows reports the plug-in; nothing is polled).
 11. **USB port change:** plug the button box / a rim into a different USB port. Bindings and auto
     calibration still work (devices are matched by their ids, not by port).
 12. **Start with Windows:** tick it in the General tab, reboot with a rim connected. The app starts in the

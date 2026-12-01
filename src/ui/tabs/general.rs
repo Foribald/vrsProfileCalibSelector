@@ -92,6 +92,11 @@ impl SettingsApp {
             });
 
             ui.checkbox(
+                &mut self.draft.general.minimize_to_tray,
+                "Closing the window keeps the app running in the tray (otherwise closing exits)",
+            );
+
+            ui.checkbox(
                 &mut self.draft.general.speak,
                 "Speak the applied entry (text to speech, useful in exclusive fullscreen)",
             );

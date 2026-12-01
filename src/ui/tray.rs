@@ -2,11 +2,10 @@
 //! **Owner: Agent D.**
 //!
 //! `tray-icon` delivers menu clicks through global handlers. We forward them into a channel and
-//! call `egui::Context::request_repaint`, which wakes the eframe loop even while the window is
-//! hidden (eframe then runs `App::logic`, where the app drains [`Tray::drain`]).
+//! wake the main thread ([`super::wake_ui`]): the settings window's loop while it is open, the
+//! tray-only message loop while it is closed. Whoever owns the main thread drains [`Tray::drain`].
 
 use crossbeam_channel::{Receiver, unbounded};
-use eframe::egui;
 use tray_icon::{
     MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
@@ -62,7 +61,7 @@ pub struct Tray {
 
 impl Tray {
     /// Create the tray icon. Must run on the thread that runs the event loop (the main thread).
-    pub fn new(ctx: &egui::Context) -> anyhow::Result<Self> {
+    pub fn new() -> anyhow::Result<Self> {
         let (tx, rx) = unbounded();
 
         let open = MenuItem::with_id(MenuId::new(ID_OPEN), "Open settings", true, None);
@@ -78,7 +77,7 @@ impl Tray {
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&exit)?;
 
-        let (rgba, w, h) = icon_rgba(32);
+        let (rgba, w, h) = app_icon(32);
         let icon = tray_icon::Icon::from_rgba(rgba, w, h)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -88,28 +87,24 @@ impl Tray {
 
         {
             let tx = tx.clone();
-            let ctx = ctx.clone();
             MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
                 tracing::info!("tray menu event: {}", event.id.0);
                 if let Some(action) = action_for_id(&event.id.0) {
                     let _ = tx.send(action);
-                    ctx.request_repaint();
+                    super::wake_ui();
                 }
             })));
         }
-        {
-            let ctx = ctx.clone();
-            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-                if let TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } = event
-                {
-                    let _ = tx.send(TrayAction::OpenSettings);
-                    ctx.request_repaint();
-                }
-            }));
-        }
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
+                let _ = tx.send(TrayAction::OpenSettings);
+                super::wake_ui();
+            }
+        }));
 
         Ok(Self {
             icon: tray,
@@ -133,40 +128,13 @@ impl Tray {
     }
 }
 
-/// A small steering-wheel glyph on a blue disc, as straight RGBA. Returns `(pixels, w, h)`.
-pub fn icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    let s = size as f32;
-    let c = (s - 1.0) / 2.0;
-    let scale = s / 32.0;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    // Soft edge: coverage of a shape whose signed distance (inside < 0) is `d`.
-    let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c;
-            let r = (dx * dx + dy * dy).sqrt();
-            let disc = cover(r - 15.5 * scale);
-            // wheel rim: ring between radii 8.5 and 11
-            let ring = cover((r - 9.75 * scale).abs() - 1.25 * scale);
-            // hub
-            let hub = cover(r - 3.2 * scale);
-            // spokes: left, right and down bars
-            let bar_h = cover(dy.abs() - 1.3 * scale).min(cover(dx.abs() - 9.0 * scale));
-            let bar_v = cover(dx.abs() - 1.3 * scale).min(cover(dy - 9.0 * scale));
-            let glyph = ring
-                .max(hub)
-                .max(bar_h)
-                .max(if dy > 0.0 { bar_v } else { 0.0 });
-            let glyph = glyph.min(disc);
-            let (br, bg, bb) = (28.0, 110.0, 200.0);
-            let rr = br + (255.0 - br) * glyph;
-            let gg = bg + (255.0 - bg) * glyph;
-            let bb2 = bb + (255.0 - bb) * glyph;
-            out.extend_from_slice(&[rr as u8, gg as u8, bb2 as u8, (disc * 255.0) as u8]);
-        }
+/// The application icon as straight RGBA, `(pixels, w, h)`: 32 px for the tray, 64 px for the
+/// window (generated from `assets/icon-256.png`; the exe's Explorer icon is `assets/app.ico`).
+pub fn app_icon(size: u32) -> (Vec<u8>, u32, u32) {
+    match size {
+        32 => (include_bytes!("../../assets/icon-32.rgba").to_vec(), 32, 32),
+        _ => (include_bytes!("../../assets/icon-64.rgba").to_vec(), 64, 64),
     }
-    (out, size, size)
 }
 
 #[cfg(test)]
@@ -191,14 +159,11 @@ mod tests {
     }
 
     #[test]
-    fn icon_is_square_rgba_with_transparent_corners() {
-        for size in [16, 32, 64] {
-            let (px, w, h) = icon_rgba(size);
+    fn app_icons_are_square_rgba_accepted_by_tray_icon() {
+        for size in [32, 64] {
+            let (px, w, h) = app_icon(size);
             assert_eq!((w, h), (size, size));
             assert_eq!(px.len(), (size * size * 4) as usize);
-            assert_eq!(px[3], 0, "top-left corner is transparent");
-            let mid = ((size / 2 * size + size / 2) * 4) as usize;
-            assert_eq!(px[mid + 3], 255, "centre is opaque");
             assert!(
                 tray_icon::Icon::from_rgba(px, w, h).is_ok(),
                 "accepted by tray-icon"
