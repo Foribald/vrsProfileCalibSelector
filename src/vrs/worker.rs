@@ -229,6 +229,9 @@ impl Worker {
             VrsCmd::Shutdown => return Flow::Stop,
             VrsCmd::Refresh => self.refresh(),
             VrsCmd::Reconnect => self.connected || self.reconnect_now(),
+            // Reading the profiles fails with `NotConnected` once the wheel base is gone, which
+            // reports it offline (see `send_list`). While offline there is nothing to check.
+            VrsCmd::CheckConnection => !self.connected || self.send_profiles(),
             VrsCmd::ApplyProfile(name) => {
                 let (result, lost) = Self::text(self.backend.apply_profile(&name));
                 let sent = self.send(VrsReply::ProfileApplied { name, result });
@@ -735,6 +738,31 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         assert_eq!(h.connects.load(Ordering::SeqCst), 1);
         assert!(rig.replies.try_recv().is_err(), "nothing re-sent");
+        rig.shutdown();
+    }
+
+    #[test]
+    fn check_connection_reports_a_wheel_base_that_went_away() {
+        let (b, h) = test_backend(false);
+        let rig = start(b);
+        rig.expect_connection(true);
+        rig.expect_lists();
+
+        // Still there: the check just re-sends the profiles.
+        rig.cmds.send(VrsCmd::CheckConnection).unwrap();
+        assert!(matches!(
+            rig.replies.recv_timeout(WAIT).unwrap(),
+            VrsReply::Profiles(Ok(_))
+        ));
+
+        // Unplugged: the check finds out, without any command touching the device.
+        h.unplugged.store(true, Ordering::SeqCst);
+        rig.cmds.send(VrsCmd::CheckConnection).unwrap();
+        assert!(matches!(
+            rig.replies.recv_timeout(WAIT).unwrap(),
+            VrsReply::Profiles(Err(_))
+        ));
+        rig.expect_connection(false);
         rig.shutdown();
     }
 }

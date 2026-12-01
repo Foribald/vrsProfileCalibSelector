@@ -4,10 +4,10 @@ use eframe::egui::{self, Ui, Vec2};
 
 use super::page_header;
 use crate::{
-    core::types::{ProfileList, UiCommand},
+    core::types::{ProfileList, SelectorKind, UiCommand},
     ui::{
         SettingsApp,
-        theme::{self, color},
+        theme::{self, CardState, color},
     },
 };
 
@@ -53,6 +53,20 @@ impl SettingsApp {
 
         let profiles = self.shared.profiles.clone();
         let calibrations = self.shared.calibration_profiles.clone();
+        // While a change is on its way to the wheel base, its card spins and nothing else can
+        // be clicked (the worker handles one change at a time anyway).
+        let applying = self.shared.applying.clone();
+        let applying_of = |kind: SelectorKind| {
+            applying
+                .as_ref()
+                .filter(|(k, _)| *k == kind)
+                .map(|(_, name)| name.as_str())
+        };
+        let busy = Busy {
+            locked: applying.is_some(),
+            profile: applying_of(SelectorKind::Profile),
+            calibration: applying_of(SelectorKind::Calibration),
+        };
         let mut switch: Option<Switch> = None;
 
         theme::card(ui, |ui| {
@@ -61,9 +75,13 @@ impl SettingsApp {
                 "Wheelbase Profiles",
                 "Stored on the wheel base. The profile button cycles through the ones in your list.",
             );
-            if let Some(name) =
-                card_grid(ui, profiles.as_ref(), &self.draft.profile_list, connected)
-            {
+            if let Some(name) = card_grid(
+                ui,
+                profiles.as_ref(),
+                &self.draft.profile_list,
+                connected,
+                (busy.locked, busy.profile),
+            ) {
                 switch = Some(Switch::Profile(name));
             }
         });
@@ -79,6 +97,7 @@ impl SettingsApp {
                 calibrations.as_ref(),
                 &self.draft.calibration_list,
                 connected,
+                (busy.locked, busy.calibration),
             ) {
                 switch = Some(Switch::Calibration(name));
             }
@@ -102,12 +121,22 @@ impl SettingsApp {
     }
 }
 
-/// One card per entry; returns the entry the user clicked (never the active one).
+/// What is being applied right now.
+struct Busy<'a> {
+    /// Any change in flight: every card is locked.
+    locked: bool,
+    profile: Option<&'a str>,
+    calibration: Option<&'a str>,
+}
+
+/// One card per entry; returns the entry the user clicked (never the active one). `busy` is
+/// (some change in flight, the entry of this list being applied).
 fn card_grid(
     ui: &mut Ui,
     list: Option<&ProfileList>,
     cycle: &[String],
     connected: bool,
+    busy: (bool, Option<&str>),
 ) -> Option<String> {
     let Some(list) = list else {
         ui.label(theme::muted(if connected {
@@ -131,6 +160,15 @@ fn card_grid(
                 Some(i) => (format!("#{}", i + 1), color::TEAL),
                 None => ("\u{2014}".to_string(), color::OUTLINE),
             };
+            let state = if !connected {
+                CardState::Offline
+            } else if busy.1 == Some(name.as_str()) {
+                CardState::Applying
+            } else if busy.0 {
+                CardState::Locked
+            } else {
+                CardState::Clickable
+            };
             let response = theme::choice_card(
                 ui,
                 CARD,
@@ -138,7 +176,7 @@ fn card_grid(
                 is_active,
                 "Button cycle",
                 (&footer.0, footer.1),
-                connected,
+                state,
             );
             if response.clicked() && !is_active {
                 clicked = Some(name.clone());

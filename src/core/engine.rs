@@ -41,6 +41,8 @@ pub struct Hooks {
     pub watch_keys: WatchKeys,
     /// The settings changed: the detect thread re-reads them (it is not woken otherwise).
     pub settings_changed: Box<dyn Fn() + Send>,
+    /// The shared state changed: the open window repaints (it is not woken otherwise).
+    pub shared_changed: Box<dyn Fn() + Send>,
 }
 
 impl Hooks {
@@ -52,6 +54,7 @@ impl Hooks {
             state_path: Some(super::paths::state_path()),
             watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
             settings_changed: Box::new(crate::auto::notify_settings_changed),
+            shared_changed: Box::new(crate::ui::repaint_window),
         }
     }
 }
@@ -388,6 +391,7 @@ impl Engine {
                     self.fail(SelectorKind::Profile, "Wheel base not connected");
                     return;
                 }
+                self.update_shared(|s| s.applying = Some((SelectorKind::Profile, name.clone())));
                 let _ = self.vrs.send(VrsCmd::ApplyProfile(name));
             }
             Action::ApplyCalibration(name) => {
@@ -412,6 +416,7 @@ impl Engine {
     fn send_calibration(&mut self, name: String, calibration_profile: String) {
         self.sent_profiles
             .insert(name.clone(), calibration_profile.clone());
+        self.update_shared(|s| s.applying = Some((SelectorKind::Calibration, name.clone())));
         let _ = self.vrs.send(VrsCmd::ApplyCalibration {
             name,
             calibration_profile,
@@ -439,36 +444,55 @@ impl Engine {
                     if !connected {
                         s.profiles = None;
                         s.calibration_profiles = None;
+                        s.applying = None;
                     }
                 });
             }
+            // The worker re-reads the list after a change: only then is the new active entry
+            // known, so that is when a change counts as done.
             VrsReply::Profiles(Ok(list)) => {
                 self.profiles = Some(list.clone());
-                self.update_shared(|s| s.profiles = Some(list));
+                self.update_shared(|s| {
+                    s.profiles = Some(list);
+                    clear_applying(s, SelectorKind::Profile);
+                });
             }
             VrsReply::Profiles(Err(e)) => {
                 tracing::warn!("reading profiles failed: {e}");
-                self.update_shared(|s| s.status = Some(format!("Reading profiles failed: {e}")));
+                self.update_shared(|s| {
+                    s.status = Some(format!("Reading profiles failed: {e}"));
+                    clear_applying(s, SelectorKind::Profile);
+                });
             }
             VrsReply::CalibrationProfiles(Ok(list)) => {
                 self.calibration_profiles = Some(list.clone());
-                self.update_shared(|s| s.calibration_profiles = Some(list));
+                self.update_shared(|s| {
+                    s.calibration_profiles = Some(list);
+                    clear_applying(s, SelectorKind::Calibration);
+                });
                 self.resync_active_calibration();
             }
             VrsReply::CalibrationProfiles(Err(e)) => {
                 tracing::warn!("reading calibration profiles failed: {e}");
                 self.update_shared(|s| {
                     s.status = Some(format!("Reading calibration profiles failed: {e}"));
+                    clear_applying(s, SelectorKind::Calibration);
                 });
             }
             VrsReply::ProfileApplied { name, result } => match result {
                 Ok(()) => self.succeed(SelectorKind::Profile, &name),
-                Err(e) => self.fail(
-                    SelectorKind::Profile,
-                    &format!("Profile change failed: {e}"),
-                ),
+                Err(e) => {
+                    self.update_shared(|s| clear_applying(s, SelectorKind::Profile));
+                    self.fail(
+                        SelectorKind::Profile,
+                        &format!("Profile change failed: {e}"),
+                    );
+                }
             },
             VrsReply::CalibrationApplied { name, result } => {
+                if result.is_err() {
+                    self.update_shared(|s| clear_applying(s, SelectorKind::Calibration));
+                }
                 let sent = self.sent_profiles.remove(&name);
                 match result {
                     Ok(()) => {
@@ -743,6 +767,15 @@ impl Engine {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         f(&mut guard);
+        drop(guard);
+        (self.hooks.shared_changed)();
+    }
+}
+
+/// The change of this kind in flight is done (or failed).
+fn clear_applying(s: &mut SharedState, kind: SelectorKind) {
+    if s.applying.as_ref().is_some_and(|(k, _)| *k == kind) {
+        s.applying = None;
     }
 }
 
@@ -754,7 +787,7 @@ fn timeout_of(settings: &Settings) -> Duration {
 mod tests {
     use std::sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use super::*;
@@ -773,6 +806,7 @@ mod tests {
         spoken: Arc<Mutex<Vec<String>>>,
         capturing: Arc<AtomicBool>,
         watched: Arc<Mutex<Vec<u8>>>,
+        repaints: Arc<AtomicUsize>,
         t0: Instant,
     }
 
@@ -817,6 +851,7 @@ mod tests {
         let spoken = Arc::new(Mutex::new(Vec::new()));
         let capturing = Arc::new(AtomicBool::new(false));
         let watched = Arc::new(Mutex::new(Vec::new()));
+        let repaints = Arc::new(AtomicUsize::new(0));
         let hooks = Hooks {
             speak: {
                 let spoken = spoken.clone();
@@ -832,6 +867,12 @@ mod tests {
                 Box::new(move |k| *w.lock().unwrap() = k.to_vec())
             },
             settings_changed: Box::new(|| {}),
+            shared_changed: {
+                let n = repaints.clone();
+                Box::new(move || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                })
+            },
         };
         let mut engine = Engine::new(
             settings,
@@ -860,6 +901,7 @@ mod tests {
             spoken,
             capturing,
             watched,
+            repaints,
             t0: Instant::now(),
         }
     }
@@ -1815,5 +1857,63 @@ mod tests {
         r.engine
             .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
         assert!(r.vrs_cmds().is_empty());
+    }
+
+    #[test]
+    fn a_change_is_applying_until_the_worker_reports_the_new_list() {
+        let mut r = rig();
+        let before = r.repaints.load(Ordering::SeqCst);
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyProfileNow("Rally".into())),
+            r.t0,
+        );
+        assert_eq!(
+            r.shared.read().unwrap().applying,
+            Some((SelectorKind::Profile, "Rally".into()))
+        );
+        assert!(
+            r.repaints.load(Ordering::SeqCst) > before,
+            "the window repaints"
+        );
+
+        // Applied, but the new active entry is only known with the list that follows.
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "Rally".into(),
+            result: Ok(()),
+        });
+        assert!(r.shared.read().unwrap().applying.is_some());
+        r.engine.on_vrs(VrsReply::Profiles(Ok(ProfileList {
+            current: 3,
+            names: vec![
+                "GT3".into(),
+                "Formula".into(),
+                "Hypercar".into(),
+                "Rally".into(),
+            ],
+        })));
+        assert_eq!(r.shared.read().unwrap().applying, None);
+
+        // A failure ends it at once.
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "F28".into(),
+                calibration_profile: "F28 rim".into(),
+            }),
+            r.t0,
+        );
+        assert!(r.shared.read().unwrap().applying.is_some());
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "F28".into(),
+            result: Err("boom".into()),
+        });
+        assert_eq!(r.shared.read().unwrap().applying, None);
+
+        // Going offline ends it too.
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyProfileNow("GT3".into())),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::Connection { connected: false });
+        assert_eq!(r.shared.read().unwrap().applying, None);
     }
 }

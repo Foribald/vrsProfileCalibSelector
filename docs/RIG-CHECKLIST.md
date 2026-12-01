@@ -41,6 +41,11 @@ Start it normally (double-click). The settings window opens and a tray icon appe
    "waiting until a controller is plugged in"), then switch it on: "Wheel base connected" within a
    few seconds, and the log shows "VRS wheel base connected". If it stays "Not connected", click
    Refresh on the General tab and tell me whether that connects.
+1b'. **Offline without clicking:** with the Status tab open, switch the wheel base off (or unplug its
+   USB). Within about a second the badge shows "Wheel Base Offline" without clicking Refresh. If it
+   stays "Connected", tell me: the wheel base may stay on USB when switched off.
+1c. **Click a profile card:** the card shows "Applying" with a spinner and the other cards cannot be
+   clicked; then it becomes Active without moving the mouse.
 1b. **General tab:** "Closing the window keeps the app running in the tray" is ticked. Close the
    window with X: the app stays in the tray (double-click the tray icon to reopen). Untick it, close
    again: the app exits. Tick it again afterwards.

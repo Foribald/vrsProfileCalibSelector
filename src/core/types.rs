@@ -137,6 +137,9 @@ pub enum VrsCmd {
     /// A controller was plugged in or the SDK source changed: connect now if not connected
     /// (ignored while connected).
     Reconnect,
+    /// A controller was removed: if connected, check the wheel base is still there (reads the
+    /// profiles, like `Refresh`) and report it offline if not.
+    CheckConnection,
     ApplyProfile(String),
     /// Select an on-device calibration profile. `name` is the app's calibration name (echoed in
     /// the reply).
@@ -272,4 +275,7 @@ pub struct SharedState {
     pub paused: bool,
     /// Last error/status line for the UI status bar.
     pub status: Option<String>,
+    /// A change sent to the wheel base and not confirmed yet (the window shows a spinner on it
+    /// and blocks other clicks until then).
+    pub applying: Option<(SelectorKind, String)>,
 }

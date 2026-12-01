@@ -440,6 +440,18 @@ pub fn nav_item(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// How a [`choice_card`] behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardState {
+    /// Greyed out, not clickable (wheel base offline).
+    Offline,
+    Clickable,
+    /// Another change is being applied: not clickable until it is done.
+    Locked,
+    /// This entry is being applied: spinner, not clickable.
+    Applying,
+}
+
 /// A selectable card (profile, calibration): 2 px crimson border and an "Active" pill when
 /// active, hairline otherwise; the footer shows `footer_key` / `footer_value`.
 pub fn choice_card(
@@ -449,18 +461,23 @@ pub fn choice_card(
     active: bool,
     footer_key: &str,
     footer_value: (&str, Color32),
-    enabled: bool,
+    state: CardState,
 ) -> Response {
-    let sense = if enabled {
+    let enabled = state != CardState::Offline;
+    let clickable = state == CardState::Clickable;
+    let applying = state == CardState::Applying;
+    let sense = if clickable {
         Sense::click()
     } else {
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    let hovered = enabled && response.hovered() && !active;
+    let hovered = clickable && response.hovered() && !active;
     let painter = ui.painter();
     let stroke = if active {
         Stroke::new(2.0, ACCENT)
+    } else if applying {
+        Stroke::new(2.0, ACCENT.gamma_multiply(0.5))
     } else if hovered {
         Stroke::new(1.0, OUTLINE)
     } else {
@@ -480,8 +497,14 @@ pub fn choice_card(
     );
     let inner = rect.shrink(16.0);
 
-    // Name (wraps to the card width minus the pill).
-    let pill_w = if active { 58.0 } else { 0.0 };
+    // Name (wraps to the card width minus the pill or spinner).
+    let pill_w = if applying {
+        104.0
+    } else if active {
+        58.0
+    } else {
+        0.0
+    };
     let name_galley = painter.layout(
         name.to_owned(),
         title_lg(),
@@ -524,9 +547,29 @@ pub fn choice_card(
         mono_sm(),
         footer_value.1,
     );
-    if enabled && !active {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
+    if applying {
+        // "Applying" with a spinner, where the "Active" pill will appear.
+        let spot = egui::Rect::from_min_size(
+            egui::pos2(inner.right() - 18.0, inner.top() + 1.0),
+            Vec2::splat(18.0),
+        );
+        egui::Spinner::new()
+            .size(18.0)
+            .color(ACCENT)
+            .paint_at(ui, spot);
+        ui.painter().text(
+            egui::pos2(spot.left() - 6.0, spot.center().y),
+            Align2::RIGHT_CENTER,
+            "Applying",
+            label_sm(),
+            PRIMARY,
+        );
+    }
+    match state {
+        CardState::Clickable if !active => response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        CardState::Locked | CardState::Applying => {
+            response.on_hover_cursor(egui::CursorIcon::Progress)
+        }
+        _ => response,
     }
 }

@@ -148,6 +148,18 @@ pub(crate) fn wake_ui() {
     }
 }
 
+/// Repaint the settings window if it is open (shared state changed). Unlike [`wake_ui`] this
+/// never wakes the tray-only loop, which shows nothing that needs it.
+pub(crate) fn repaint_window() {
+    if let Some(ctx) = WINDOW_CTX
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        ctx.request_repaint();
+    }
+}
+
 /// How a window run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WindowOutcome {

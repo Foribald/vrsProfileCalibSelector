@@ -90,7 +90,31 @@ pub fn demo_shared() -> SharedState {
         active_calibration: Some("F28 rim".into()),
         paused: false,
         status: Some("Demo data".into()),
+        applying: None,
     }
+}
+
+/// How long the fake wheel base takes to apply a change (shows the spinner).
+const DEMO_APPLY_TIME: std::time::Duration = std::time::Duration::from_millis(900);
+
+/// Like the real engine: mark the change in flight, wait, then apply it and clear the mark,
+/// repainting the window at each step.
+fn demo_apply(
+    shared: &Arc<RwLock<SharedState>>,
+    kind: crate::core::types::SelectorKind,
+    name: String,
+    apply: impl FnOnce(&mut SharedState),
+) {
+    if let Ok(mut s) = shared.write() {
+        s.applying = Some((kind, name));
+    }
+    crate::ui::repaint_window();
+    std::thread::sleep(DEMO_APPLY_TIME);
+    if let Ok(mut s) = shared.write() {
+        apply(&mut s);
+        s.applying = None;
+    }
+    crate::ui::repaint_window();
 }
 
 pub fn demo_settings() -> Settings {
@@ -225,17 +249,25 @@ fn fake_engine(rx: Receiver<EngineEvent>, shared: Arc<RwLock<SharedState>>, log_
                     }
                 }
                 UiCommand::ApplyProfileNow(name) => {
-                    if let Ok(mut s) = shared.write()
-                        && let Some(p) = s.profiles.as_mut()
-                        && let Some(i) = p.names.iter().position(|n| *n == name)
-                    {
-                        p.current = i;
-                    }
+                    use crate::core::types::SelectorKind;
+                    demo_apply(&shared, SelectorKind::Profile, name.clone(), |s| {
+                        if let Some(p) = s.profiles.as_mut()
+                            && let Some(i) = p.names.iter().position(|n| *n == name)
+                        {
+                            p.current = i;
+                        }
+                    });
                 }
                 UiCommand::ApplyCalibrationNow { name, .. } => {
-                    if let Ok(mut s) = shared.write() {
+                    use crate::core::types::SelectorKind;
+                    demo_apply(&shared, SelectorKind::Calibration, name.clone(), |s| {
+                        if let Some(p) = s.calibration_profiles.as_mut()
+                            && let Some(i) = p.names.iter().position(|n| *n == name)
+                        {
+                            p.current = i;
+                        }
                         s.active_calibration = Some(name);
-                    }
+                    });
                 }
                 UiCommand::RefreshLists => {}
             }
@@ -277,6 +309,15 @@ pub fn run() -> anyhow::Result<()> {
         let shared = Arc::clone(&shared);
         let log_path = log_path.clone();
         std::thread::spawn(move || fake_engine(rx, shared, log_path));
+    }
+    // Screenshot hook: switch to this profile 3 s after start, as a click on its card would
+    // (shows the spinner, then the new active card without any mouse movement).
+    if let Ok(name) = std::env::var("VRS_UI_DEMO_APPLY") {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = tx.send(EngineEvent::Ui(UiCommand::ApplyProfileNow(name)));
+        });
     }
 
     tracing::info!(

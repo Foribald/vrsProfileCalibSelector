@@ -279,6 +279,14 @@ fn run_discovery(
         {
             let _ = vrs.send(VrsCmd::Reconnect);
         }
+        // A controller disappeared (maybe the wheel base): let the worker check now instead of
+        // finding out at the next command. It ignores this while offline.
+        if connected_before
+            .as_ref()
+            .is_some_and(|before| before.iter().any(|d| !connected.contains(d)))
+        {
+            let _ = vrs.send(VrsCmd::CheckConnection);
+        }
         connected_before = Some(connected);
         let mut state = shared.write().unwrap_or_else(|p| p.into_inner());
         if state.devices != devices {
