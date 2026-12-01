@@ -9,7 +9,8 @@
 //! vrs-bridge (worker replies) ───┼─> engine ─────────────┤
 //!   (the engine times its own 100 ms ticks, only while the overlay shows something)
 //!                          ───────┤                        └─> vrs-worker (SDK owner)
-//! discovery (device list for the UI, every 5 s)
+//! discovery (device list for the UI: on plug/unplug and "Rescan"; every 2 s without
+//!   Windows' device notifications)
 //! ```
 
 use std::{
@@ -29,8 +30,8 @@ use crate::{
         paths,
         settings::{OverlaySettings, RuntimeState, Settings},
         types::{
-            DeviceSignature, EngineEvent, OverlayCmd, OverlayModel, OverlayStatus, SharedState,
-            VrsCmd, VrsReply,
+            DeviceSignature, DiscoveredDevice, EngineEvent, OverlayCmd, OverlayModel,
+            OverlayStatus, SharedState, VrsCmd, VrsReply,
         },
     },
     input, overlay, platform, ui, vrs,
@@ -123,7 +124,7 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
     let input_join = input::spawn_input_thread(events_tx.clone());
     let detect_join = auto::spawn_detect_thread(events_tx.clone(), settings_arc.clone());
 
-    // Small helpers: worker replies into the engine channel, the 100 ms tick, device discovery.
+    // Small helpers: worker replies into the engine channel, device discovery.
     let bridge_join = spawn_named("vrs-bridge", {
         let events = events_tx.clone();
         move || {
@@ -201,6 +202,9 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
     };
     // The Devices tab's "Rescan" button.
     let (rescan_tx, rescan) = crossbeam_channel::unbounded::<()>();
+    // Same reason as above: if the registered sender is ever replaced, `rescan` must not
+    // disconnect (a closed channel would spin this loop through scans and reloads).
+    let _rescan_keepalive = rescan_tx.clone();
     input::hotplug::set_rescan_channel(Some(rescan_tx));
     // With notifications there is no periodic scan: only events and manual rescans.
     let poll_every = watcher.is_none().then_some(DISCOVERY_POLL);
@@ -249,27 +253,40 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Re
         }
         next_scan = poll_every.map(|every| now + every);
 
-        let devices = input::discover_devices();
-        let mut connected: Vec<DeviceSignature> = devices
-            .iter()
-            .filter(|d| d.connected)
-            .map(|d| d.signature.clone())
-            .collect();
-        connected.sort_by(|a, b| (&a.vid, &a.pid, &a.serial).cmp(&(&b.vid, &b.pid, &b.serial)));
+        let mut devices = input::discover_devices();
         let changed = connected_before
             .as_ref()
-            .is_some_and(|before| *before != connected);
+            .is_some_and(|before| *before != connected_signatures(&devices));
         // WinMM (the device list's "Seen by WinMM") only sees a new controller after a reload.
         if hotplug || changed || force_reload {
             tracing::info!("controllers changed; reloading the joystick list");
             input::reload_joysticks();
+            // The list above is WinMM's view from before the reload: take it again.
+            devices = input::discover_devices();
         }
         force_reload = false;
-        connected_before = Some(connected);
-        shared.write().unwrap_or_else(|p| p.into_inner()).devices = devices;
+        connected_before = Some(connected_signatures(&devices));
+        let mut state = shared.write().unwrap_or_else(|p| p.into_inner());
+        if state.devices != devices {
+            state.devices = devices;
+            drop(state);
+            // The window only redraws on input otherwise.
+            ui::wake_ui();
+        }
     }
     input::hotplug::set_rescan_channel(None);
     drop(watcher);
+}
+
+/// Connected controllers in a stable order, to tell whether a scan found a change.
+fn connected_signatures(devices: &[DiscoveredDevice]) -> Vec<DeviceSignature> {
+    let mut connected: Vec<DeviceSignature> = devices
+        .iter()
+        .filter(|d| d.connected)
+        .map(|d| d.signature.clone())
+        .collect();
+    connected.sort_by(|a, b| (&a.vid, &a.pid, &a.serial).cmp(&(&b.vid, &b.pid, &b.serial)));
+    connected
 }
 
 /// The backend the VRS worker owns: the mock, or the real SDK created on demand (so a missing
