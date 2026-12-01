@@ -39,8 +39,8 @@ Start it normally (double-click). The settings window opens and a tray icon appe
 2. **Devices tab:** your button box / rims are listed. Tick the ones you use. Use "Identify by pressing a
    button" if one is missing.
 3. **Profiles tab:** tick and order the profiles the button should cycle through.
-4. **Calibrations tab:** for each rim, add a calibration and pick its calibration profile from the
-   dropdown (or "Capture current as..."). "Apply now" works. Tick and order them.
+4. **Calibrations tab:** the wheel base's calibration profiles are listed. Tick and order the ones the
+   calibration button should cycle through. "Apply now" selects one on the wheel base.
 5. **Buttons tab:** bind one controller button to "Next profile" and one to "Next calibration" with
    "Press to bind". Also bind a **keyboard key** (for example F9). Cancel a "Press to bind" once and check
    that the wheel button works again immediately.
@@ -55,18 +55,21 @@ Start it normally (double-click). The settings window opens and a tray icon appe
    game: its profile is applied once within about 4 s. Quitting the game changes nothing.
 9. **Auto calibration:** switch it on and add a rule per rim. Swap rims: the matching calibration is
    applied within about 4 s.
-10. **USB port change:** plug the button box / a rim into a different USB port. Bindings and auto
+10. **Plugging a controller while the app runs:** with the app running, plug in a wheel / button box
+    that was not connected at start. Within about 2 s "Press to bind" detects its buttons, and its
+    existing bindings work. The log shows "joystick list reloaded".
+11. **USB port change:** plug the button box / a rim into a different USB port. Bindings and auto
     calibration still work (devices are matched by their ids, not by port).
-11. **Start with Windows:** tick it in the General tab, reboot with a rim connected. The app starts in the
+12. **Start with Windows:** tick it in the General tab, reboot with a rim connected. The app starts in the
     tray only (no window), and the rim's calibration is applied once the wheel base is up.
-12. **Second launch:** start the exe again while it runs: the existing window comes to the front, no
+13. **Second launch:** start the exe again while it runs: the existing window comes to the front, no
     second copy.
-13. **Pause:** tray menu → Pause: buttons and auto rules do nothing. Resume restores them.
-14. **Config Tool open at the same time:** with the Config Tool or VRS ONE open, button switching still
+14. **Pause:** tray menu → Pause: buttons and auto rules do nothing. Resume restores them.
+15. **Config Tool open at the same time:** with the Config Tool or VRS ONE open, button switching still
     works (they do not refresh their display until reopened; that is expected).
-15. **Game as administrator:** if a game runs elevated, check the buttons still work. If not, run the app
+16. **Game as administrator:** if a game runs elevated, check the buttons still work. If not, run the app
     as administrator too.
-16. **Export / Import:** export the settings, import them on another PC (or after deleting
+17. **Export / Import:** export the settings, import them on another PC (or after deleting
     `%APPDATA%\VrsProfileCalibSelector\settings.json`): everything is back.
 
 ## If something fails

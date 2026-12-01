@@ -44,6 +44,8 @@ pub fn capture_next_button(
     cancel: &AtomicBool,
 ) -> Option<(DeviceSignature, u8)> {
     let _active = CaptureGuard::begin();
+    // A controller plugged in after the app started is only visible after a reload.
+    winmm::reload_joysticks();
     capture_any(
         winmm::Win32Joy,
         keyboard::Win32Keys,
@@ -119,7 +121,14 @@ pub fn discover_devices() -> Vec<DiscoveredDevice> {
 /// every 2 s. Two identical devices appear twice. WinMM exposes no serial number, so these
 /// signatures never carry one; `signature::matches` accepts that.
 pub fn connected_signatures() -> Vec<DeviceSignature> {
+    let _guard = winmm::joystick_lock();
     winmm::connected_signatures_from(&mut winmm::Win32Joy)
+}
+
+/// A controller was plugged in or removed (seen by the HID discovery): make WinMM, which the
+/// buttons and the wheel presence use, see it too.
+pub fn reload_joysticks() {
+    winmm::reload_joysticks();
 }
 
 /// Handles `--list-controllers` (devices plus live button numbers).

@@ -9,7 +9,10 @@
 //! [`super::discovery::oem_name`]); WinMM itself only reports a generic driver name.
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -34,6 +37,39 @@ const RESCAN_EVERY: u32 = 10;
 
 /// Set by [`request_stop`]; makes the input thread exit.
 static STOP: AtomicBool = AtomicBool::new(false);
+
+// --------------------------------------------------------------------------- hot-plug
+
+/// WinMM builds its joystick list once per process: a controller plugged in after the app
+/// started stays invisible until `joyConfigChanged(0)` asks it to reload (found on the rig).
+/// Reads and reloads are serialised by this lock, and every reload bumps the generation so the
+/// input thread restarts from a fresh baseline (slots may be renumbered).
+static JOY_LOCK: Mutex<()> = Mutex::new(());
+static JOY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn joyConfigChanged(flags: u32) -> u32;
+}
+
+/// Make WinMM reload its joystick list (call when a controller was plugged in or removed).
+pub fn reload_joysticks() {
+    let _guard = JOY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // SAFETY: plain call with the only documented flag value (0).
+    let rc = unsafe { joyConfigChanged(0) };
+    JOY_GENERATION.fetch_add(1, Ordering::SeqCst);
+    tracing::info!(rc, "joystick list reloaded");
+}
+
+/// Bumped by every [`reload_joysticks`].
+pub fn joystick_generation() -> u64 {
+    JOY_GENERATION.load(Ordering::SeqCst)
+}
+
+/// Hold while reading WinMM so a reload never runs in the middle of a read.
+pub fn joystick_lock() -> std::sync::MutexGuard<'static, ()> {
+    JOY_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 // --------------------------------------------------------------------------- reader trait
 
@@ -279,10 +315,21 @@ pub fn spawn_input_thread(events: Sender<EngineEvent>) -> std::thread::JoinHandl
         .name("input".into())
         .spawn(move || {
             let mut tracker = Tracker::new(Win32Joy, RESCAN_EVERY);
+            let mut generation = joystick_generation();
             let mut key_tracker = KeyTracker::default();
             let mut next = Instant::now();
             while !STOP.load(Ordering::SeqCst) {
-                if !forward(tracker.poll(), &events) {
+                // After a reload, slots may hold other devices: start over from a fresh
+                // baseline (held buttons never fire).
+                if joystick_generation() != generation {
+                    generation = joystick_generation();
+                    tracker = Tracker::new(Win32Joy, RESCAN_EVERY);
+                }
+                let presses = {
+                    let _guard = joystick_lock();
+                    tracker.poll()
+                };
+                if !forward(presses, &events) {
                     break;
                 }
                 // Only the keys that are bound are read (see `keyboard::set_watched_keys`).
@@ -735,5 +782,14 @@ mod tests {
         let r = capture_with(fake, Duration::from_millis(200), Duration::from_millis(5));
         t.join().unwrap();
         assert!(r.is_none());
+    }
+
+    #[test]
+    fn reloading_the_joystick_list_bumps_the_generation() {
+        let before = joystick_generation();
+        reload_joysticks(); // real winmm call; harmless without controllers
+        assert!(joystick_generation() > before);
+        // The lock is free again afterwards.
+        drop(joystick_lock());
     }
 }

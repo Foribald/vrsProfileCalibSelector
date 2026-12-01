@@ -31,7 +31,8 @@ use crate::{
         paths,
         settings::{OverlaySettings, RuntimeState, Settings},
         types::{
-            EngineEvent, OverlayCmd, OverlayModel, OverlayStatus, SharedState, VrsCmd, VrsReply,
+            DeviceSignature, EngineEvent, OverlayCmd, OverlayModel, OverlayStatus, SharedState,
+            VrsCmd, VrsReply,
         },
     },
     input, overlay, platform, ui, vrs,
@@ -39,7 +40,8 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_millis(100);
-const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
+/// Device discovery for the window, and hot-plug detection for WinMM (see the discovery thread).
+const DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
 /// How long shutdown waits for each thread before giving up on it.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -148,8 +150,25 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
         let shared = shared.clone();
         let stop = stop.clone();
         move || {
+            let mut connected_before: Option<Vec<DeviceSignature>> = None;
             while !stop.load(Ordering::SeqCst) {
                 let devices = input::discover_devices();
+                // A controller plugged in or removed: WinMM only sees it after a reload.
+                let mut connected: Vec<DeviceSignature> = devices
+                    .iter()
+                    .filter(|d| d.connected)
+                    .map(|d| d.signature.clone())
+                    .collect();
+                connected
+                    .sort_by(|a, b| (&a.vid, &a.pid, &a.serial).cmp(&(&b.vid, &b.pid, &b.serial)));
+                if connected_before
+                    .as_ref()
+                    .is_some_and(|before| *before != connected)
+                {
+                    tracing::info!("controllers changed; reloading the joystick list");
+                    input::reload_joysticks();
+                }
+                connected_before = Some(connected);
                 shared.write().unwrap_or_else(|p| p.into_inner()).devices = devices;
                 // Sleep in small steps so shutdown is quick.
                 for _ in 0..(DISCOVERY_INTERVAL.as_millis() / 100) {
