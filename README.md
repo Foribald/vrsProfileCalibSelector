@@ -48,6 +48,8 @@ Settings: `%APPDATA%\VrsProfileCalibSelector\settings.json`. Logs and the extrac
 Notes:
 - A bound keyboard key still reaches the game and other programs; function keys or the numeric keypad
   are good choices.
+- Buttons and keys come from the Windows Raw Input API (`WM_INPUT`): the app sleeps until a device
+  actually reports a press, so it uses almost no CPU while you drive.
 - If a game runs as administrator, the app may need to as well to see buttons and keys.
 - The Config Tool / VRS ONE do not refresh their display after the app switches; reopen them to see it.
 

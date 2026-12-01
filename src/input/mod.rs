@@ -3,6 +3,7 @@
 pub mod discovery;
 pub mod hotplug;
 pub mod keyboard;
+pub mod rawinput;
 pub mod signature;
 pub mod winmm;
 
@@ -19,19 +20,18 @@ use crate::{
     core::types::{DeviceSignature, DiscoveredDevice, DiscoverySource, EngineEvent},
 };
 
-/// Start the input thread: polls every WinMM joystick every 20 ms and sends
-/// `EngineEvent::Input(InputEvent::ButtonDown { .. })` for rising edges only.
-/// A button already held when a device appears (startup, reconnect) must not fire.
+/// Start the input thread: Raw Input (`WM_INPUT`) for controller buttons and keys, event-driven
+/// (see [`rawinput`]). Sends `EngineEvent::Input(InputEvent::ButtonDown { .. })` per press.
 ///
 /// The thread exits when the receiving side of `events` is gone (checked on the next press) or
 /// when [`stop_input_thread`] is called.
 pub fn spawn_input_thread(events: Sender<EngineEvent>) -> std::thread::JoinHandle<()> {
-    winmm::spawn_input_thread(events)
+    rawinput::spawn(events)
 }
 
 /// Ask the thread from [`spawn_input_thread`] to exit; join its handle afterwards.
 pub fn stop_input_thread() {
-    winmm::request_stop();
+    rawinput::stop();
 }
 
 /// Block until some button is pressed on any connected controller (or a keyboard key), until
@@ -45,7 +45,11 @@ pub fn capture_next_button(
     cancel: &AtomicBool,
 ) -> Option<(DeviceSignature, u8)> {
     let _active = CaptureGuard::begin();
-    // A controller plugged in after the app started is only visible after a reload.
+    // Normally the presses come from the raw-input events (no polling).
+    if rawinput::running() {
+        return rawinput::capture(timeout, cancel);
+    }
+    // Fallback when the input thread is not running (command-line tools).
     winmm::reload_joysticks();
     capture_any(
         winmm::Win32Joy,
@@ -122,6 +126,10 @@ pub fn discover_devices() -> Vec<DiscoveredDevice> {
 /// every 2 s. Two identical devices appear twice. WinMM exposes no serial number, so these
 /// signatures never carry one; `signature::matches` accepts that.
 pub fn connected_signatures() -> Vec<DeviceSignature> {
+    // Kept up to date by the raw-input thread's plug/unplug messages.
+    if let Some(list) = rawinput::connected() {
+        return list;
+    }
     // Controllers only change when one is plugged in or removed, which reloads the joystick list
     // (new generation). Re-read anyway every 30 s as a safety net.
     static CACHE: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<DeviceSignature>)>> =

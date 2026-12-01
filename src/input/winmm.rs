@@ -11,33 +11,23 @@
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use crossbeam_channel::Sender;
 use windows::Win32::Media::Multimedia::{
     JOY_RETURNBUTTONS, JOYCAPSW, JOYINFOEX, joyGetDevCapsW, joyGetPosEx,
 };
 
 use super::discovery;
-use super::keyboard::{KeyTracker, Win32Keys, watched_keys};
-use crate::core::types::{DeviceSignature, EngineEvent, InputEvent};
+use crate::core::types::DeviceSignature;
 
 /// Number of WinMM joystick slots (`joyGetNumDevs()` is 16 on current Windows).
 pub const SLOT_COUNT: u32 = 16;
 
 /// Input poll period (PLAN §4.1).
 pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
-
-/// Empty slots are re-scanned every this many polls (about 5 s). Slots that already hold a
-/// device are read on every poll. A controller plugged in triggers a reload, after which the
-/// input thread starts with a full scan, so this is only a safety net.
-const RESCAN_EVERY: u32 = 250;
-
-/// Set by [`request_stop`]; makes the input thread exit.
-static STOP: AtomicBool = AtomicBool::new(false);
 
 // --------------------------------------------------------------------------- hot-plug
 
@@ -276,82 +266,6 @@ impl SlotReader for Win32Joy {
 
 // --------------------------------------------------------------------------- thread + capture
 
-/// Ask the input thread started by [`spawn_input_thread`] to exit.
-pub fn request_stop() {
-    STOP.store(true, Ordering::SeqCst);
-}
-
-/// Forward presses to the engine. Returns `false` once the receiver is gone.
-fn forward(presses: Vec<Press>, events: &Sender<EngineEvent>) -> bool {
-    for p in presses {
-        let ev = EngineEvent::Input(InputEvent::ButtonDown {
-            device: p.signature,
-            button: p.button,
-        });
-        if events.send(ev).is_err() {
-            return false;
-        }
-    }
-    true
-}
-
-/// Forward key presses (as button presses of the keyboard pseudo-device) to the engine.
-/// Returns `false` once the receiver is gone.
-fn forward_keys(keys: Vec<u8>, events: &Sender<EngineEvent>) -> bool {
-    for vk in keys {
-        let ev = EngineEvent::Input(InputEvent::ButtonDown {
-            device: DeviceSignature::keyboard(),
-            button: vk,
-        });
-        if events.send(ev).is_err() {
-            return false;
-        }
-    }
-    true
-}
-
-pub fn spawn_input_thread(events: Sender<EngineEvent>) -> std::thread::JoinHandle<()> {
-    STOP.store(false, Ordering::SeqCst);
-    std::thread::Builder::new()
-        .name("input".into())
-        .spawn(move || {
-            let mut tracker = Tracker::new(Win32Joy, RESCAN_EVERY);
-            let mut generation = joystick_generation();
-            let mut key_tracker = KeyTracker::default();
-            let mut next = Instant::now();
-            while !STOP.load(Ordering::SeqCst) {
-                // After a reload, slots may hold other devices: start over from a fresh
-                // baseline (held buttons never fire).
-                if joystick_generation() != generation {
-                    generation = joystick_generation();
-                    tracker = Tracker::new(Win32Joy, RESCAN_EVERY);
-                }
-                let presses = {
-                    let _guard = joystick_lock();
-                    tracker.poll()
-                };
-                if !forward(presses, &events) {
-                    break;
-                }
-                // Only the keys that are bound are read (see `keyboard::set_watched_keys`).
-                let keys = key_tracker.poll(&mut Win32Keys, &watched_keys());
-                if !forward_keys(keys, &events) {
-                    break;
-                }
-                // Fixed-rate schedule so a slow poll does not stretch the period.
-                next += POLL_INTERVAL;
-                let now = Instant::now();
-                if next > now {
-                    std::thread::sleep(next - now);
-                } else {
-                    next = now;
-                }
-            }
-            tracing::debug!("input thread exiting");
-        })
-        .expect("failed to spawn input thread")
-}
-
 /// Wait for the first rising edge on any slot, or until `timeout`. The state of every slot at the
 /// start (and of any device that appears meanwhile) is the baseline, so buttons that are already
 /// held do not count.
@@ -362,16 +276,16 @@ pub fn capture_with<R: SlotReader>(
     timeout: Duration,
     interval: Duration,
 ) -> Option<(DeviceSignature, u8)> {
-    let deadline = Instant::now() + timeout;
+    let deadline = std::time::Instant::now() + timeout;
     let mut tracker = Tracker::new(reader, 1);
     tracker.poll(); // baseline
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         std::thread::sleep(interval.min(remaining));
         if let Some(p) = tracker.poll().into_iter().next() {
             return Some((p.signature, p.button));
         }
-        if Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline {
             return None;
         }
     }
@@ -703,33 +617,10 @@ mod tests {
     }
 
     #[test]
-    fn forward_sends_input_events_and_detects_closed_channel() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let press = Press {
-            slot: 0,
-            signature: DeviceSignature::new(1, 2),
-            button: 7,
-            held: 1 << 6,
-        };
-        assert!(forward(vec![press.clone()], &tx));
-        match rx.try_recv().unwrap() {
-            EngineEvent::Input(InputEvent::ButtonDown { device, button }) => {
-                assert_eq!(device, press.signature);
-                assert_eq!(button, 7);
-            }
-            other => panic!("unexpected event {other:?}"),
-        }
-        drop(rx);
-        assert!(!forward(vec![press], &tx));
-    }
-
-    // ---- capture
-
-    #[test]
     fn capture_times_out_with_none() {
         let fake = Fake::default();
         fake.plug(0, 1, 2, "Pad", 0);
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let r = capture_with(fake, Duration::from_millis(80), Duration::from_millis(5));
         assert!(r.is_none());
         let took = started.elapsed();

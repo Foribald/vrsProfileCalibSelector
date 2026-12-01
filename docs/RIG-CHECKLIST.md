@@ -59,6 +59,9 @@ Start it normally (double-click). The settings window opens and a tray icon appe
    game: its profile is applied once within about 4 s. Quitting the game changes nothing.
 9. **Auto calibration:** switch it on and add a rule per rim. Swap rims: the matching calibration is
    applied within about 4 s.
+9b. **Raw input (event-driven buttons):** every bound wheel/button-box button and keyboard key opens
+   the overlay as before, also while the game has focus. Existing bindings keep working (same
+   button numbers). Note: a button held down while the app starts fires once on its first report.
 10. **Plugging a controller while the app runs:** with the app running, plug in a wheel / button box
     that was not connected at start. Within about 1 s "Press to bind" detects its buttons, and its
     existing bindings work. The log shows "controllers changed; reloading the joystick list"
