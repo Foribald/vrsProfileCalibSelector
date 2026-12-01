@@ -235,7 +235,12 @@ pub enum OverlayCmd {
 pub enum UiCommand {
     RefreshLists,
     ApplyProfileNow(String),
-    ApplyCalibrationNow(String),
+    /// The window sends the calibration profile from its draft, so a calibration that was
+    /// just added or edited applies even before the settings are saved.
+    ApplyCalibrationNow {
+        name: String,
+        calibration_profile: String,
+    },
     /// Read the device's active calibration profile name so the UI can store it as a new
     /// calibration.
     CaptureCalibration(Sender<Result<String, String>>),

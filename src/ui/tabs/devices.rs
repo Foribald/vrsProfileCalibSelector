@@ -136,7 +136,7 @@ impl SettingsApp {
                 job.remaining().as_secs() + 1
             ));
             if ui.button("Cancel").clicked() {
-                self.capture_job = None;
+                self.cancel_capture();
             }
         } else if let Some(note) = &self.capture_note {
             ui.label(note);

@@ -324,6 +324,35 @@ impl Settings {
         }
     }
 
+    /// Clamp values the engine cannot work with into their valid ranges (startup only: a
+    /// hand-edited file must not make the buttons unusable). Returns what was changed.
+    pub fn sanitize(&mut self) -> Vec<String> {
+        let mut fixed = Vec::new();
+        let t = self.general.selection_timeout_ms;
+        let t2 = t.clamp(500, 60_000);
+        if t2 != t {
+            self.general.selection_timeout_ms = t2;
+            fixed.push(format!("selection_timeout_ms {t} -> {t2}"));
+        }
+        let o = self.overlay.opacity;
+        let o2 = if o.is_finite() {
+            o.clamp(0.05, 1.0)
+        } else {
+            0.85
+        };
+        if o2 != o {
+            self.overlay.opacity = o2;
+            fixed.push(format!("overlay.opacity {o} -> {o2}"));
+        }
+        let f = self.overlay.font_px;
+        let f2 = f.clamp(8, 200);
+        if f2 != f {
+            self.overlay.font_px = f2;
+            fixed.push(format!("overlay.font_px {f} -> {f2}"));
+        }
+        fixed
+    }
+
     /// Hard errors that make a document unusable (used for imports).
     pub fn validate(&self) -> Result<(), SettingsError> {
         let mut problems = Vec::new();
@@ -347,14 +376,17 @@ impl Settings {
             ));
         }
         for b in &self.bindings {
-            let max = if b.device.is_keyboard() {
-                MAX_KEY
-            } else {
-                MAX_BUTTON
-            };
-            if b.button == 0 || b.button > max {
+            if b.device.is_keyboard() {
+                // Mouse buttons and the generic Shift/Ctrl/Alt are never polled.
+                if b.button > MAX_KEY || !crate::input::keyboard::is_bindable(b.button) {
+                    problems.push(format!(
+                        "binding for {:?} uses key code {}, which cannot be bound",
+                        b.action, b.button
+                    ));
+                }
+            } else if b.button == 0 || b.button > MAX_BUTTON {
                 problems.push(format!(
-                    "binding for {:?} has button {} (must be 1..={max})",
+                    "binding for {:?} has button {} (must be 1..={MAX_BUTTON})",
                     b.action, b.button
                 ));
             }
@@ -792,5 +824,35 @@ mod tests {
         k.pid = "4b42".into();
         assert!(k.is_keyboard());
         assert!(!DeviceSignature::new(0x1FC9, 0x8253).is_keyboard());
+    }
+
+    #[test]
+    fn unbindable_key_codes_are_rejected() {
+        let mut s = sample();
+        s.bindings.push(Binding {
+            action: BindingAction::Profile,
+            device: DeviceSignature::keyboard(),
+            button: 0x11, // generic Ctrl
+        });
+        assert!(s.validate().is_err());
+        s.bindings[1].button = 0x01; // left mouse button
+        assert!(s.validate().is_err());
+        s.bindings[1].button = 0xA2; // left Ctrl
+        s.validate().unwrap();
+    }
+
+    #[test]
+    fn sanitize_clamps_unusable_values() {
+        let mut s = Settings::default();
+        s.general.selection_timeout_ms = 0;
+        s.overlay.opacity = f32::NAN;
+        s.overlay.font_px = 1000;
+        let fixed = s.sanitize();
+        assert_eq!(fixed.len(), 3, "{fixed:?}");
+        assert_eq!(s.general.selection_timeout_ms, 500);
+        assert_eq!(s.overlay.opacity, 0.85);
+        assert_eq!(s.overlay.font_px, 200);
+        assert!(s.sanitize().is_empty(), "idempotent");
+        s.validate().unwrap();
     }
 }

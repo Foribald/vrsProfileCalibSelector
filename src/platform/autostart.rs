@@ -165,6 +165,29 @@ pub fn set_enabled(enabled: bool) -> anyhow::Result<()> {
     }
 }
 
+/// An entry written by an older build points at this same exe but without `--minimized` (so
+/// the settings window opened at every logon). Rewrite it. Entries for another exe path are left
+/// alone, so running a development build never takes over the user's autostart.
+/// Returns `true` when the entry was rewritten.
+pub fn upgrade_entry() -> anyhow::Result<bool> {
+    let exe = std::env::current_exe().context("cannot determine the path of this exe")?;
+    let Some(current) = get_value_at(RUN_KEY, VALUE_NAME) else {
+        return Ok(false);
+    };
+    if needs_upgrade(&current, &exe) {
+        set_value_at(RUN_KEY, VALUE_NAME, Some(&run_value(&exe)))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn needs_upgrade(current: &str, exe: &Path) -> bool {
+    // Windows paths are case-insensitive.
+    current
+        .trim()
+        .eq_ignore_ascii_case(&format!("\"{}\"", exe.display()))
+}
+
 /// Is the Run-key entry present?
 pub fn is_enabled() -> bool {
     get_value_at(RUN_KEY, VALUE_NAME).is_some_and(|v| !v.trim().is_empty())
@@ -222,5 +245,23 @@ mod tests {
                 PCWSTR(root_w.as_ptr()),
             );
         }
+    }
+
+    #[test]
+    fn only_old_entries_for_this_exe_are_upgraded() {
+        let exe = PathBuf::from(r"C:\Apps\VrsProfileCalibSelector.exe");
+        assert!(needs_upgrade(
+            r#""C:\Apps\VrsProfileCalibSelector.exe""#,
+            &exe
+        ));
+        assert!(!needs_upgrade(&run_value(&exe), &exe), "already current");
+        assert!(
+            needs_upgrade(r#""c:\apps\vrsprofilecalibselector.exe""#, &exe),
+            "case does not matter"
+        );
+        assert!(
+            !needs_upgrade(r#""D:\dev\target\debug\VrsProfileCalibSelector.exe""#, &exe),
+            "another exe's entry is left alone"
+        );
     }
 }

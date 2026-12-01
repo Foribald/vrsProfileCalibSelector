@@ -311,12 +311,16 @@ impl WheelbaseBackend for SdkBackend {
 
     fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
         let dev = self.dev()?;
-        // No LoadSettingsSync here: `connect`/`list_profiles` already loaded the settings.
+        // Fresh state: the Config Tool / VRS ONE may have changed it since the last load.
+        self.load(dev)?;
         self.read_calibration_profiles(dev)
     }
 
     fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
         let dev = self.dev()?;
+        // Fresh state first: the "already active" check and the UpdateSettingsSync below must
+        // not work on (and write back) a stale cache.
+        self.load(dev)?;
         // Validate before writing anything.
         let cals = self.read_calibration_profiles(dev)?;
         let idx = cals
@@ -663,7 +667,10 @@ mod tests {
         fake.state().log.clear();
         b.apply_calibration_profile("GT rim").unwrap();
         assert_eq!(fake.state().current_cal, 1);
-        assert_eq!(fake.state().log, ["set_calibration(1)", "update(1)"]);
+        assert_eq!(
+            fake.state().log,
+            ["load(1)", "set_calibration(1)", "update(1)"]
+        );
         let list = b.list_calibration_profiles().unwrap();
         assert_eq!(list.current_name(), Some("GT rim"));
     }
@@ -673,7 +680,11 @@ mod tests {
         let (fake, mut b) = connected();
         fake.state().log.clear();
         b.apply_calibration_profile("F28 rim").unwrap();
-        assert!(fake.state().log.is_empty());
+        assert_eq!(
+            fake.state().log,
+            ["load(1)"],
+            "reads fresh state, writes nothing"
+        );
     }
 
     #[test]
@@ -684,17 +695,20 @@ mod tests {
             b.apply_calibration_profile("Nope"),
             Err(VrsError::CalibrationProfileNotFound(_))
         ));
-        assert!(fake.state().log.is_empty());
+        assert_eq!(fake.state().log, ["load(1)"], "nothing written");
         assert_eq!(fake.state().current_cal, 0);
     }
 
     #[test]
-    fn apply_calibration_profile_never_reloads_or_changes_the_profile() {
+    fn apply_calibration_profile_loads_first_and_keeps_the_profile() {
         let (fake, mut b) = connected();
         fake.state().current = 2;
         fake.state().log.clear();
         b.apply_calibration_profile("GT rim").unwrap();
-        assert!(!fake.state().log.iter().any(|l| l.starts_with("load")));
+        assert_eq!(
+            fake.state().log.first().map(String::as_str),
+            Some("load(1)")
+        );
         assert_eq!(fake.state().current, 2);
     }
 

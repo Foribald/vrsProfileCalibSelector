@@ -2,6 +2,7 @@
 //! never waits for hardware or dialogs; it polls a channel once per frame.
 
 use eframe::egui;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
@@ -17,15 +18,16 @@ use crate::core::types::DeviceSignature;
 /// The real implementation forwards to `crate::input::capture_next_button` (Agent B). The demo
 /// swaps in a fake. Implementations may block; they are only ever called on a worker thread.
 pub trait ButtonCapture: Send + Sync + 'static {
-    fn capture(&self, timeout: Duration) -> Option<(DeviceSignature, u8)>;
+    /// Wait for a press; give up (returning `None`) after `timeout` or as soon as `cancel` is set.
+    fn capture(&self, timeout: Duration, cancel: &AtomicBool) -> Option<(DeviceSignature, u8)>;
 }
 
 /// The real thing: watches every WinMM slot.
 pub struct InputCapture;
 
 impl ButtonCapture for InputCapture {
-    fn capture(&self, timeout: Duration) -> Option<(DeviceSignature, u8)> {
-        crate::input::capture_next_button(timeout)
+    fn capture(&self, timeout: Duration, cancel: &AtomicBool) -> Option<(DeviceSignature, u8)> {
+        crate::input::capture_next_button(timeout, cancel)
     }
 }
 
@@ -36,8 +38,14 @@ pub struct FakeCapture {
 }
 
 impl ButtonCapture for FakeCapture {
-    fn capture(&self, timeout: Duration) -> Option<(DeviceSignature, u8)> {
-        std::thread::sleep(self.delay.min(timeout));
+    fn capture(&self, timeout: Duration, cancel: &AtomicBool) -> Option<(DeviceSignature, u8)> {
+        let until = Instant::now() + self.delay.min(timeout);
+        while Instant::now() < until {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.result.clone()
     }
 }
@@ -64,6 +72,8 @@ pub struct CaptureJob {
     pub started: Instant,
     pub timeout: Duration,
     rx: Receiver<CaptureOutcome>,
+    /// Set by [`CaptureJob::cancel`]; the worker stops at its next poll.
+    cancel: Arc<AtomicBool>,
 }
 
 impl CaptureJob {
@@ -73,8 +83,10 @@ impl CaptureJob {
         timeout: Duration,
         ctx: egui::Context,
     ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
         let rx = spawn_task(ctx, move || {
-            match catch_unwind(AssertUnwindSafe(|| capture.capture(timeout))) {
+            match catch_unwind(AssertUnwindSafe(|| capture.capture(timeout, &flag))) {
                 Ok(Some((sig, button))) => CaptureOutcome::Pressed(sig, button),
                 Ok(None) => CaptureOutcome::TimedOut,
                 Err(_) => CaptureOutcome::Unavailable,
@@ -85,7 +97,14 @@ impl CaptureJob {
             started: Instant::now(),
             timeout,
             rx,
+            cancel,
         }
+    }
+
+    /// Stop waiting. The worker returns at its next poll, so the engine (which ignores presses
+    /// while a capture runs) reacts to buttons again at once.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
     }
 
     /// `Some` once the job finished. A worker that vanished counts as unavailable.
@@ -169,7 +188,7 @@ mod tests {
 
         struct Boom;
         impl ButtonCapture for Boom {
-            fn capture(&self, _: Duration) -> Option<(DeviceSignature, u8)> {
+            fn capture(&self, _: Duration, _: &AtomicBool) -> Option<(DeviceSignature, u8)> {
                 panic!("not implemented")
             }
         }
@@ -198,5 +217,25 @@ mod tests {
         assert!(job.poll().is_none());
         assert!(t.elapsed() < Duration::from_millis(100));
         assert!(job.remaining() <= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn cancel_stops_a_running_capture_at_once() {
+        let slow = Arc::new(FakeCapture {
+            delay: Duration::from_secs(10),
+            result: Some((DeviceSignature::new(1, 2), 3)),
+        });
+        let job = CaptureJob::start(
+            slow,
+            CaptureTarget::Identify,
+            Duration::from_secs(10),
+            egui::Context::default(),
+        );
+        job.cancel();
+        assert_eq!(
+            wait(&job),
+            CaptureOutcome::TimedOut,
+            "returned without a press"
+        );
     }
 }

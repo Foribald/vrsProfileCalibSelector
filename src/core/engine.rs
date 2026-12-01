@@ -7,6 +7,7 @@
 //! Both selector `Apply` and auto-rule `Action`s go through one path ([`Engine::apply`]).
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -66,10 +67,34 @@ pub struct Engine {
     /// Profiles as last reported by the wheel base (`None` while disconnected).
     profiles: Option<ProfileList>,
     connected: bool,
-    /// The calibration the app applied last.
+    /// The active calibration (see [`Engine::resync_active_calibration`]).
     active_calibration: Option<String>,
+    /// The calibration profile `active_calibration` was applied with (or derived from). Together
+    /// they say "this calibration is active as long as the device has this profile selected",
+    /// which also covers a calibration applied from the window before it was saved.
+    active_profile: Option<String>,
+    /// Calibration profile of every `ApplyCalibration` in flight, by calibration name.
+    sent_profiles: HashMap<String, String>,
+    /// Calibration profiles as last reported by the wheel base (`None` while disconnected).
+    calibration_profiles: Option<ProfileList>,
     paused: bool,
+    /// Auto-rule results that arrived while the wheel base was not connected yet (typically at
+    /// logon: the wheel is detected before the SDK has connected). Replayed on connect; only the
+    /// latest of each kind is kept.
+    /// (game id, profile): dropped when that game stops or auto profile is turned off.
+    deferred_profile: Option<(String, String)>,
+    /// (wheel, calibration): dropped when that wheel goes or auto calibration is turned off.
+    deferred_calibration: Option<(DeviceSignature, String)>,
+    /// A failure that happened while a list was open; shown once no list is open.
+    pending_frame: Option<OverlayModel>,
+    /// Ticks until the result frame on screen has expired (a pending frame waits for it).
+    status_ticks: u8,
 }
+
+/// How long result frames stay on screen, in 100 ms ticks (the overlay hides them itself after
+/// about 1 s / 2 s; a pending frame is shown after that).
+const APPLIED_TICKS: u8 = 11;
+const FAILED_TICKS: u8 = 21;
 
 impl Engine {
     pub fn new(
@@ -81,6 +106,10 @@ impl Engine {
         hooks: Hooks,
     ) -> Self {
         let timeout = timeout_of(&settings);
+        let active_profile = active_calibration
+            .as_deref()
+            .and_then(|n| settings.calibrations.iter().find(|c| c.name == n))
+            .map(|c| c.calibration_profile.clone());
         let engine = Self {
             profile_sel: Selector::new(SelectorKind::Profile, timeout),
             calibration_sel: Selector::new(SelectorKind::Calibration, timeout),
@@ -93,7 +122,14 @@ impl Engine {
             profiles: None,
             connected: false,
             active_calibration,
+            active_profile,
+            sent_profiles: HashMap::new(),
+            calibration_profiles: None,
             paused: false,
+            deferred_profile: None,
+            deferred_calibration: None,
+            pending_frame: None,
+            status_ticks: 0,
         };
         engine.sync_watched_keys();
         engine
@@ -210,6 +246,8 @@ impl Engine {
             self.show_open(kind, now);
             return;
         }
+        // The user switched to the other button: whatever happens, the other list closes.
+        self.selector(other).cancel();
         if !self.connected {
             self.fail(kind, "Wheel base not connected");
             return;
@@ -223,7 +261,6 @@ impl Engine {
             self.fail(kind, what);
             return;
         }
-        self.selector(other).cancel();
         self.selector(kind).press(now, &items, active.as_deref());
         self.show_open(kind, now);
     }
@@ -253,21 +290,51 @@ impl Engine {
                     }
                 }
                 Tick::Closed => {
-                    let _ = self.overlay.send(OverlayCmd::Hide);
-                }
-                Tick::Apply(name) => {
-                    // Keep the list on screen, without a countdown, until the result arrives.
-                    if let Some(mut model) = before {
-                        model.countdown_s = None;
-                        let _ = self.overlay.send(OverlayCmd::Show(model));
+                    // The highlighted entry was active when the list opened. If something else
+                    // was applied meanwhile (auto rule, the window), the user's pick still counts.
+                    let picked = before
+                        .as_ref()
+                        .and_then(|m| m.items.get(m.highlight).cloned());
+                    let (_, active_now) = self.items(kind);
+                    match picked {
+                        Some(name) if active_now.as_deref() != Some(name.as_str()) => {
+                            self.apply_pick(kind, name, before);
+                        }
+                        _ => {
+                            let _ = self.overlay.send(OverlayCmd::Hide);
+                        }
                     }
-                    self.apply(match kind {
-                        SelectorKind::Profile => Action::ApplyProfile(name),
-                        SelectorKind::Calibration => Action::ApplyCalibration(name),
-                    });
                 }
+                Tick::Apply(name) => self.apply_pick(kind, name, before),
             }
         }
+        // A failure held back while a list was open: show it once nothing else is on screen.
+        if self.status_ticks > 0 {
+            self.status_ticks -= 1;
+        } else if !self.list_open()
+            && let Some(frame) = self.pending_frame.take()
+        {
+            let _ = self.overlay.send(OverlayCmd::Show(frame));
+            self.status_ticks = FAILED_TICKS;
+        }
+    }
+
+    /// The list timed out on `name`: keep the list on screen without a countdown until the
+    /// result arrives, and hold back pending frames meanwhile.
+    fn apply_pick(&mut self, kind: SelectorKind, name: String, before: Option<OverlayModel>) {
+        if let Some(mut model) = before {
+            model.countdown_s = None;
+            let _ = self.overlay.send(OverlayCmd::Show(model));
+        }
+        self.status_ticks = FAILED_TICKS;
+        self.apply(match kind {
+            SelectorKind::Profile => Action::ApplyProfile(name),
+            SelectorKind::Calibration => Action::ApplyCalibration(name),
+        });
+    }
+
+    fn list_open(&self) -> bool {
+        self.profile_sel.is_open() || self.calibration_sel.is_open()
     }
 
     // ------------------------------------------------------------------ the one apply path
@@ -296,12 +363,18 @@ impl Engine {
                     return;
                 };
                 let calibration_profile = cal.calibration_profile.clone();
-                let _ = self.vrs.send(VrsCmd::ApplyCalibration {
-                    name,
-                    calibration_profile,
-                });
+                self.send_calibration(name, calibration_profile);
             }
         }
+    }
+
+    fn send_calibration(&mut self, name: String, calibration_profile: String) {
+        self.sent_profiles
+            .insert(name.clone(), calibration_profile.clone());
+        let _ = self.vrs.send(VrsCmd::ApplyCalibration {
+            name,
+            calibration_profile,
+        });
     }
 
     // ------------------------------------------------------------------ replies from the VRS worker
@@ -309,11 +382,16 @@ impl Engine {
     fn on_vrs(&mut self, reply: VrsReply) {
         match reply {
             VrsReply::Connection { connected } => {
+                let was_connected = self.connected;
                 self.connected = connected;
                 if !connected {
                     self.profiles = None;
+                    self.calibration_profiles = None;
                     // The device is gone: whatever the user was choosing cannot be applied.
                     self.cancel_selectors();
+                }
+                if connected && !was_connected {
+                    self.replay_deferred();
                 }
                 self.update_shared(|s| {
                     s.vrs_connected = connected;
@@ -332,7 +410,9 @@ impl Engine {
                 self.update_shared(|s| s.status = Some(format!("Reading profiles failed: {e}")));
             }
             VrsReply::CalibrationProfiles(Ok(list)) => {
+                self.calibration_profiles = Some(list.clone());
                 self.update_shared(|s| s.calibration_profiles = Some(list));
+                self.resync_active_calibration();
             }
             VrsReply::CalibrationProfiles(Err(e)) => {
                 tracing::warn!("reading calibration profiles failed: {e}");
@@ -347,20 +427,105 @@ impl Engine {
                     &format!("Profile change failed: {e}"),
                 ),
             },
-            VrsReply::CalibrationApplied { name, result } => match result {
-                Ok(()) => {
-                    self.set_active_calibration(Some(name.clone()));
-                    self.succeed(SelectorKind::Calibration, &name);
+            VrsReply::CalibrationApplied { name, result } => {
+                let sent = self.sent_profiles.remove(&name);
+                match result {
+                    Ok(()) => {
+                        let profile = sent.or_else(|| {
+                            self.settings
+                                .calibrations
+                                .iter()
+                                .find(|c| c.name == name)
+                                .map(|c| c.calibration_profile.clone())
+                        });
+                        // The device now has this profile selected, even before the worker's
+                        // refresh arrives (a settings change in between must not undo it).
+                        if let Some(p) = &profile {
+                            self.mark_device_calibration_profile(p);
+                        }
+                        self.set_active(profile.map(|p| (name.clone(), p)));
+                        self.succeed(SelectorKind::Calibration, &name);
+                    }
+                    Err(e) => self.fail(
+                        SelectorKind::Calibration,
+                        &format!("Calibration change failed: {e}"),
+                    ),
                 }
-                Err(e) => self.fail(
-                    SelectorKind::Calibration,
-                    &format!("Calibration change failed: {e}"),
-                ),
-            },
+            }
         }
     }
 
-    fn set_active_calibration(&mut self, name: Option<String>) {
+    /// Which calibration is active is decided by the calibration profile selected on the device:
+    /// * the remembered calibration stays active while the device has the profile it was applied
+    ///   with (this also covers one applied from the window before it was saved);
+    /// * otherwise the saved calibration that uses the device's profile is active (or none);
+    /// * until the device has reported its calibration profiles, the remembered one is kept.
+    fn resync_active_calibration(&mut self) {
+        let Some(list) = self.calibration_profiles.as_ref() else {
+            return;
+        };
+        let derived = match list.current_name() {
+            None => None,
+            Some(on_device) => {
+                if self.active_calibration.is_some()
+                    && self.active_profile.as_deref() == Some(on_device)
+                {
+                    return;
+                }
+                self.settings
+                    .calibrations
+                    .iter()
+                    .find(|c| c.calibration_profile == on_device)
+                    .map(|c| (c.name.clone(), c.calibration_profile.clone()))
+            }
+        };
+        self.set_active(derived);
+    }
+
+    /// Reflect a successful selection in the device list we hold (and the window's copy).
+    fn mark_device_calibration_profile(&mut self, profile: &str) {
+        let index = self
+            .calibration_profiles
+            .as_ref()
+            .and_then(|l| l.names.iter().position(|n| n == profile));
+        if let (Some(list), Some(i)) = (self.calibration_profiles.as_mut(), index) {
+            list.current = i;
+            let list = list.clone();
+            self.update_shared(|s| s.calibration_profiles = Some(list));
+        }
+    }
+
+    /// Apply what auto rules decided while the wheel base was not connected.
+    fn replay_deferred(&mut self) {
+        let profile = self.deferred_profile.take();
+        let calibration = self.deferred_calibration.take();
+        if self.paused {
+            return;
+        }
+        if let Some((_, profile)) = profile
+            && self.settings.auto_profile.enabled
+        {
+            tracing::info!("applying the deferred auto profile '{profile}'");
+            self.apply(Action::ApplyProfile(profile));
+        }
+        if let Some((_, calibration)) = calibration
+            && self.settings.auto_calibration.enabled
+        {
+            tracing::info!("applying the deferred auto calibration '{calibration}'");
+            self.apply(Action::ApplyCalibration(calibration));
+        }
+    }
+
+    /// Set the active calibration (name, calibration profile); persists the name to `state.json`.
+    fn set_active(&mut self, active: Option<(String, String)>) {
+        let (name, profile) = match active {
+            Some((n, p)) => (Some(n), Some(p)),
+            None => (None, None),
+        };
+        self.active_profile = profile;
+        if name == self.active_calibration {
+            return;
+        }
         self.active_calibration = name.clone();
         self.update_shared(|s| s.active_calibration = name.clone());
         if let Some(path) = &self.hooks.state_path {
@@ -376,6 +541,26 @@ impl Engine {
     // ------------------------------------------------------------------ other inputs
 
     fn on_detect(&mut self, event: &DetectEvent) {
+        // A deferred action whose reason is gone must not be applied later.
+        match event {
+            DetectEvent::GameStopped { game_id }
+                if self
+                    .deferred_profile
+                    .as_ref()
+                    .is_some_and(|(g, _)| g == game_id) =>
+            {
+                self.deferred_profile = None;
+            }
+            DetectEvent::WheelDisconnected(wheel)
+                if self
+                    .deferred_calibration
+                    .as_ref()
+                    .is_some_and(|(w, _)| signature::matches(w, wheel)) =>
+            {
+                self.deferred_calibration = None;
+            }
+            _ => {}
+        }
         // Always feed the rules so they know what is running; paused only drops the actions.
         let actions = crate::auto::rules::on_event(&mut self.rules, event, &self.settings);
         if self.paused {
@@ -383,7 +568,20 @@ impl Engine {
         }
         for action in actions {
             tracing::info!(?action, "auto rule");
-            self.apply(action);
+            if self.connected {
+                self.apply(action);
+                continue;
+            }
+            // Not connected yet (logon) or unplugged: apply as soon as it connects.
+            match (action, event) {
+                (Action::ApplyProfile(p), DetectEvent::GameStarted { game_id }) => {
+                    self.deferred_profile = Some((game_id.clone(), p));
+                }
+                (Action::ApplyCalibration(c), DetectEvent::WheelConnected(wheel)) => {
+                    self.deferred_calibration = Some((wheel.clone(), c));
+                }
+                (action, _) => tracing::debug!(?action, "auto action dropped: not connected"),
+            }
         }
     }
 
@@ -393,7 +591,16 @@ impl Engine {
                 let _ = self.vrs.send(VrsCmd::Refresh);
             }
             UiCommand::ApplyProfileNow(name) => self.apply(Action::ApplyProfile(name)),
-            UiCommand::ApplyCalibrationNow(name) => self.apply(Action::ApplyCalibration(name)),
+            UiCommand::ApplyCalibrationNow {
+                name,
+                calibration_profile,
+            } => {
+                if self.connected {
+                    self.send_calibration(name, calibration_profile);
+                } else {
+                    self.fail(SelectorKind::Calibration, "Wheel base not connected");
+                }
+            }
             UiCommand::CaptureCalibration(reply) => {
                 let _ = self.vrs.send(VrsCmd::ReadCalibration(reply));
             }
@@ -401,13 +608,18 @@ impl Engine {
                 self.paused = paused;
                 if paused {
                     self.cancel_selectors();
+                    self.deferred_profile = None;
+                    self.deferred_calibration = None;
                 }
                 self.update_shared(|s| s.paused = paused);
             }
         }
     }
 
-    fn on_settings(&mut self, settings: Settings) {
+    fn on_settings(&mut self, mut settings: Settings) {
+        for fix in settings.sanitize() {
+            tracing::warn!("settings value out of range, using {fix}");
+        }
         let timeout = timeout_of(&settings);
         self.profile_sel.set_timeout(timeout);
         self.calibration_sel.set_timeout(timeout);
@@ -418,6 +630,27 @@ impl Engine {
         }
         self.settings = settings;
         self.sync_watched_keys();
+        if !self.settings.auto_profile.enabled {
+            self.deferred_profile = None;
+        }
+        if !self.settings.auto_calibration.enabled {
+            self.deferred_calibration = None;
+        }
+        // The window publishes its whole draft, which already holds every calibration it applied.
+        // So an active name that is missing now was renamed or deleted: follow it by its profile.
+        if let Some(name) = self.active_calibration.clone()
+            && !self.settings.calibrations.iter().any(|c| c.name == name)
+        {
+            let by_profile = self.active_profile.as_deref().and_then(|p| {
+                self.settings
+                    .calibrations
+                    .iter()
+                    .find(|c| c.calibration_profile == p)
+                    .map(|c| (c.name.clone(), c.calibration_profile.clone()))
+            });
+            self.set_active(by_profile);
+        }
+        self.resync_active_calibration();
     }
 
     // ------------------------------------------------------------------ feedback
@@ -438,15 +671,24 @@ impl Engine {
     }
 
     /// One result frame: title, no list, no countdown. The overlay hides it on its own after
-    /// about 1 s (applied) or 2 s (failed).
+    /// about 1 s (applied) or 2 s (failed). While the user is choosing from an open list (an auto
+    /// rule or the window applied something meanwhile), the list stays and no frame is shown.
     fn status_frame(&mut self, kind: SelectorKind, status: OverlayStatus) {
-        self.profile_sel.cancel();
-        self.calibration_sel.cancel();
-        let _ = self.overlay.send(OverlayCmd::Show(OverlayModel {
+        let failed = matches!(status, OverlayStatus::Failed(_));
+        let frame = OverlayModel {
             title: kind.title().to_owned(),
             status,
             ..OverlayModel::default()
-        }));
+        };
+        if self.list_open() {
+            // Successes are not worth interrupting for; failures are shown after the list.
+            if failed {
+                self.pending_frame = Some(frame);
+            }
+            return;
+        }
+        self.status_ticks = if failed { FAILED_TICKS } else { APPLIED_TICKS };
+        let _ = self.overlay.send(OverlayCmd::Show(frame));
     }
 
     fn update_shared(&self, f: impl FnOnce(&mut SharedState)) {
@@ -947,7 +1189,10 @@ mod tests {
             r.t0,
         );
         r.engine.handle(
-            EngineEvent::Ui(UiCommand::ApplyCalibrationNow("F28".into())),
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "F28".into(),
+                calibration_profile: "F28 rim".into(),
+            }),
             r.t0,
         );
         let (tx, _rx) = crossbeam_channel::bounded(1);
@@ -1078,5 +1323,392 @@ mod tests {
         r.engine
             .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
         assert!(r.watched.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn auto_actions_before_the_wheel_base_connects_are_applied_on_connect() {
+        let mut s = settings();
+        s.auto_calibration.enabled = true;
+        s.auto_calibration.rules.push(CalibrationRule {
+            enabled: true,
+            wheel: wheel(),
+            calibration: "Formula rim".into(),
+        });
+        s.auto_profile.enabled = true;
+        s.auto_profile.rules.push(ProfileRule {
+            enabled: true,
+            game_id: "iracing".into(),
+            profile: "Hypercar".into(),
+        });
+        let mut r = rig_with(s);
+        r.engine.on_vrs(VrsReply::Connection { connected: false });
+        r.overlay_cmds();
+        // Logon: the wheel and the game are detected before the SDK has connected.
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelConnected(wheel())),
+            r.t0,
+        );
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::GameStarted {
+                game_id: "iracing".into(),
+            }),
+            r.t0,
+        );
+        assert!(r.vrs_cmds().is_empty(), "nothing can be applied yet");
+        assert!(r.overlay_cmds().is_empty(), "and no failure is shown");
+
+        r.engine.on_vrs(VrsReply::Connection { connected: true });
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [
+                VrsCmd::ApplyProfile(p),
+                VrsCmd::ApplyCalibration { name, .. }
+            ] if p == "Hypercar" && name == "Formula rim"),
+            "{cmds:?}"
+        );
+        // Only once.
+        r.engine.on_vrs(VrsReply::Connection { connected: false });
+        r.engine.on_vrs(VrsReply::Connection { connected: true });
+        assert!(r.vrs_cmds().is_empty());
+    }
+
+    fn device_calibration_profiles(current: usize) -> VrsReply {
+        VrsReply::CalibrationProfiles(Ok(ProfileList {
+            current,
+            names: vec!["F28 rim".into(), "Formula rim".into(), "GT rim".into()],
+        }))
+    }
+
+    #[test]
+    fn the_active_calibration_follows_the_device() {
+        let mut r = rig();
+        // The app remembers F28, but the device has "Formula rim" selected (changed in the
+        // Config Tool, or a stale state.json).
+        r.engine.on_vrs(device_calibration_profiles(1));
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("Formula rim"));
+        assert_eq!(
+            r.shared.read().unwrap().active_calibration.as_deref(),
+            Some("Formula rim")
+        );
+        // So F28 can be selected and applied from the wheel again.
+        r.press(8, Duration::ZERO);
+        assert_eq!(
+            r.last_model().unwrap().highlight,
+            1,
+            "Formula rim is active"
+        );
+        r.press(8, Duration::from_secs(1)); // wraps to F28
+        r.tick(Duration::from_secs(1) + T);
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [VrsCmd::ApplyCalibration { name, .. }] if name == "F28"),
+            "{cmds:?}"
+        );
+
+        // A device profile that no calibration refers to: nothing is active.
+        r.engine.on_vrs(device_calibration_profiles(2));
+        assert_eq!(r.engine.active_calibration, None);
+    }
+
+    #[test]
+    fn renaming_the_active_calibration_keeps_it_active() {
+        let mut r = rig();
+        let mut s = settings();
+        s.calibrations[0].name = "F28 renamed".into();
+        s.calibration_list[0] = "F28 renamed".into();
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("F28 renamed"));
+        assert_eq!(
+            r.shared.read().unwrap().active_calibration.as_deref(),
+            Some("F28 renamed")
+        );
+    }
+
+    #[test]
+    fn a_result_never_closes_a_list_the_user_is_choosing_from() {
+        let mut r = rig();
+        r.press(7, Duration::ZERO);
+        r.press(7, Duration::from_secs(1)); // Hypercar
+        r.overlay_cmds();
+        // An auto rule's profile change finishes meanwhile.
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "GT3".into(),
+            result: Ok(()),
+        });
+        assert!(r.overlay_cmds().is_empty(), "the open list stays on screen");
+        r.tick(Duration::from_secs(1) + T);
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [VrsCmd::ApplyProfile(n)] if n == "Hypercar"),
+            "the user's choice is still applied: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn apply_now_uses_the_calibration_profile_sent_by_the_window() {
+        let mut r = rig();
+        // "Brand new" is not in the engine's settings yet (not saved).
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "Brand new".into(),
+                calibration_profile: "GT rim".into(),
+            }),
+            r.t0,
+        );
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [VrsCmd::ApplyCalibration { name, calibration_profile }]
+                if name == "Brand new" && calibration_profile == "GT rim"),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn a_pick_counts_even_if_something_else_was_applied_meanwhile() {
+        let mut r = rig();
+        r.press(8, Duration::ZERO); // calibration list, F28 (active) highlighted
+        // An auto rule switches to "Formula rim" while the list is open.
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Formula rim".into(),
+            result: Ok(()),
+        });
+        r.vrs_cmds();
+        // The user keeps F28 highlighted and waits: F28 is no longer active, so apply it.
+        r.tick(T);
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [VrsCmd::ApplyCalibration { name, .. }] if name == "F28"),
+            "{cmds:?}"
+        );
+    }
+
+    fn disconnected_rig_with_auto_rules() -> Rig {
+        let mut s = settings();
+        s.auto_calibration.enabled = true;
+        s.auto_calibration.rules.push(CalibrationRule {
+            enabled: true,
+            wheel: wheel(),
+            calibration: "Formula rim".into(),
+        });
+        s.auto_profile.enabled = true;
+        s.auto_profile.rules.push(ProfileRule {
+            enabled: true,
+            game_id: "iracing".into(),
+            profile: "Hypercar".into(),
+        });
+        let mut r = rig_with(s);
+        r.engine.on_vrs(VrsReply::Connection { connected: false });
+        r
+    }
+
+    #[test]
+    fn pausing_drops_deferred_auto_actions() {
+        let mut r = disconnected_rig_with_auto_rules();
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelConnected(wheel())),
+            r.t0,
+        );
+        r.engine
+            .handle(EngineEvent::Ui(UiCommand::SetPaused(true)), r.t0);
+        r.engine.on_vrs(VrsReply::Connection { connected: true });
+        assert!(r.vrs_cmds().is_empty());
+    }
+
+    #[test]
+    fn deferred_actions_are_dropped_when_their_reason_is_gone() {
+        let mut r = disconnected_rig_with_auto_rules();
+        let game = |started: bool| {
+            let game_id = "iracing".to_string();
+            EngineEvent::Detect(if started {
+                DetectEvent::GameStarted { game_id }
+            } else {
+                DetectEvent::GameStopped { game_id }
+            })
+        };
+        r.engine.handle(game(true), r.t0);
+        r.engine.handle(game(false), r.t0);
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelConnected(wheel())),
+            r.t0,
+        );
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelDisconnected(wheel())),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::Connection { connected: true });
+        assert!(
+            r.vrs_cmds().is_empty(),
+            "game quit and wheel unplugged meanwhile"
+        );
+
+        // Auto calibration turned off while the action waits.
+        let mut r = disconnected_rig_with_auto_rules();
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelConnected(wheel())),
+            r.t0,
+        );
+        let mut s = r.engine.settings.clone();
+        s.auto_calibration.enabled = false;
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
+        r.engine.on_vrs(VrsReply::Connection { connected: true });
+        assert!(r.vrs_cmds().is_empty());
+    }
+
+    #[test]
+    fn an_unsaved_calibration_applied_from_the_window_stays_active() {
+        let mut r = rig();
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "Brand new".into(),
+                calibration_profile: "GT rim".into(),
+            }),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Brand new".into(),
+            result: Ok(()),
+        });
+        // The worker's refresh arrives before the window has saved "Brand new".
+        r.engine.on_vrs(device_calibration_profiles(2));
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("Brand new"));
+        // Then the settings with "Brand new" arrive: still active.
+        let mut s = settings();
+        s.calibrations.push(crate::core::types::Calibration {
+            name: "Brand new".into(),
+            calibration_profile: "GT rim".into(),
+        });
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("Brand new"));
+    }
+
+    #[test]
+    fn a_failure_while_a_list_is_open_is_shown_when_it_closes() {
+        let mut r = rig();
+        r.press(7, Duration::ZERO); // profile list open, active entry highlighted
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Formula rim".into(),
+            result: Err("refused".into()),
+        });
+        r.overlay_cmds();
+        r.tick(T); // the list closes without applying anything
+        let last = r.last_model().expect("the held-back failure is shown");
+        assert_eq!(last.title, "Calibration");
+        assert!(matches!(last.status, OverlayStatus::Failed(ref t) if t.contains("refused")));
+    }
+
+    #[test]
+    fn an_apply_is_not_undone_by_a_settings_change_before_the_refresh() {
+        let mut r = rig();
+        r.engine.on_vrs(device_calibration_profiles(0)); // device on "F28 rim"
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "Formula rim".into(),
+                calibration_profile: "Formula rim".into(),
+            }),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Formula rim".into(),
+            result: Ok(()),
+        });
+        // The window autosaves before the worker's refresh arrives (or the refresh fails).
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(settings())), r.t0);
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("Formula rim"));
+        let shared = r.shared.read().unwrap();
+        assert_eq!(
+            shared
+                .calibration_profiles
+                .as_ref()
+                .and_then(|l| l.current_name()),
+            Some("Formula rim")
+        );
+    }
+
+    #[test]
+    fn an_edited_calibration_applied_before_saving_stays_active() {
+        let mut r = rig();
+        // F28 is saved with "F28 rim"; the window sends its edited profile "GT rim".
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "F28".into(),
+                calibration_profile: "GT rim".into(),
+            }),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "F28".into(),
+            result: Ok(()),
+        });
+        r.engine.on_vrs(device_calibration_profiles(2)); // device on "GT rim"
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("F28"));
+    }
+
+    #[test]
+    fn an_unsaved_calibration_deleted_before_saving_is_not_kept_active() {
+        let mut r = rig();
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "Brand new".into(),
+                calibration_profile: "Formula rim".into(),
+            }),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Brand new".into(),
+            result: Ok(()),
+        });
+        // The draft that arrives no longer has "Brand new": follow its profile.
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(settings())), r.t0);
+        assert_eq!(r.engine.active_calibration.as_deref(), Some("Formula rim"));
+    }
+
+    #[test]
+    fn a_pending_failure_does_not_cover_the_applying_frame() {
+        let mut r = rig();
+        r.press(7, Duration::ZERO);
+        r.press(7, Duration::from_secs(1)); // Hypercar
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Formula rim".into(),
+            result: Err("refused".into()),
+        });
+        r.overlay_cmds();
+        r.tick(Duration::from_secs(1) + T); // applies Hypercar
+        let frames = r.overlay_cmds();
+        assert!(
+            !frames.iter().any(|c| matches!(c,
+                OverlayCmd::Show(m) if matches!(m.status, OverlayStatus::Failed(_)))),
+            "the list stays while Hypercar is being applied: {frames:?}"
+        );
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "Hypercar".into(),
+            result: Ok(()),
+        });
+        assert_eq!(
+            r.last_model().unwrap().status,
+            OverlayStatus::Applied("Hypercar".into())
+        );
+        // After the applied frame has had its time, the held-back failure is shown.
+        for i in 1..=APPLIED_TICKS + 1 {
+            r.tick(Duration::from_secs(1) + T + Duration::from_millis(100 * u64::from(i)));
+        }
+        assert!(r.overlay_cmds().iter().any(|c| matches!(c,
+            OverlayCmd::Show(m) if matches!(m.status, OverlayStatus::Failed(_)))));
+    }
+
+    #[test]
+    fn settings_arriving_at_runtime_are_sanitized() {
+        let mut r = rig();
+        let mut s = settings();
+        s.general.selection_timeout_ms = 0;
+        r.engine
+            .handle(EngineEvent::SettingsChanged(Box::new(s)), r.t0);
+        r.press(7, Duration::ZERO);
+        r.tick(Duration::from_millis(100));
+        assert!(r.engine.profile_sel.is_open(), "500 ms minimum, still open");
     }
 }

@@ -257,10 +257,12 @@ Design decisions in `SdkBackend`:
 - `connect()`: `Initialize()` once (never repeated after success), wait 800 ms, enumerate, pick the first device
   whose `GetDeviceName(idx)` (fallback: node friendly name) contains "Wheel Base" (case-insensitive), then
   `LoadSettingsSync`. If `Initialize()` fails or no wheel base is listed, the worker retries every 10 s.
-- `list_profiles` = `LoadSettingsSync` + names + current. `list_calibration_profiles` does **not** reload (the
-  settings were loaded by `connect`/`list_profiles`). When the device reports no valid current calibration profile,
-  `ProfileList::current` is `names.len()` so `current_name()` is `None`. A `NoDevice` status marks the backend
-  disconnected.
+- `list_profiles` = `LoadSettingsSync` + names + current. `list_calibration_profiles` and
+  `apply_calibration_profile` also call `LoadSettingsSync` first, so a change made in the Config Tool or
+  VRS ONE is seen and `UpdateSettingsSync` never writes back stale settings (code review, 2026-11-30).
+  Rig item: confirm that `LoadSettingsSync` itself does not change the active calibration profile. When
+  the device reports no valid current calibration profile, `ProfileList::current` is `names.len()` so
+  `current_name()` is `None`. A `NoDevice` status marks the backend disconnected.
 - `apply_profile`: no-op if active; `SetCurrentProfile` (one retry after 200 ms) then `UpdateSettingsSync`.
 - `apply_calibration_profile`: validates the name first (`CalibrationProfileNotFound`), no-op if already active,
   else `SetCurrentCalibrationProfile` then `UpdateSettingsSync` (rig item 6 decides if the update is needed). Never

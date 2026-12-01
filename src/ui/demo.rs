@@ -240,7 +240,7 @@ fn fake_engine(rx: Receiver<EngineEvent>, shared: Arc<RwLock<SharedState>>, log_
                         p.current = i;
                     }
                 }
-                UiCommand::ApplyCalibrationNow(name) => {
+                UiCommand::ApplyCalibrationNow { name, .. } => {
                     if let Ok(mut s) = shared.write() {
                         s.active_calibration = Some(name);
                     }

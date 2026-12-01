@@ -75,13 +75,29 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     run_app(cli, path, settings)
 }
 
-fn run_app(cli: &Cli, settings_path: PathBuf, settings: Settings) -> anyhow::Result<()> {
+fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow::Result<()> {
     // A second launch asks the running instance to show its window, then exits.
     let Some(instance) = platform::single_instance::acquire()? else {
         tracing::info!("already running; asked it to show its settings window");
         return Ok(());
     };
     instance.on_show_request(ui::request_open_settings);
+
+    // Only the instance that owns the settings fixes (and saves) out-of-range values.
+    let fixes = settings.sanitize();
+    if !fixes.is_empty() {
+        for fix in &fixes {
+            tracing::warn!("settings value out of range, fixed: {fix}");
+        }
+        if let Err(e) = settings.save(&settings_path) {
+            tracing::warn!("saving the fixed settings failed: {e}");
+        }
+    }
+    match platform::autostart::upgrade_entry() {
+        Ok(true) => tracing::info!("autostart entry updated to start in the tray"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("checking the autostart entry failed: {e:#}"),
+    }
 
     let runtime = RuntimeState::load(&paths::state_path());
     let settings_arc = Arc::new(RwLock::new(settings.clone()));

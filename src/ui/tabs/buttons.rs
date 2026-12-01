@@ -176,12 +176,10 @@ impl SettingsApp {
         if let Some(i) = remove {
             self.draft.bindings.remove(i);
             // a running bind for a later row would now point at the wrong binding
-            if self.capture_job.is_some() {
-                self.capture_job = None;
-            }
+            self.cancel_capture();
         }
         if cancel_bind {
-            self.capture_job = None;
+            self.cancel_capture();
         }
         if let Some(i) = start_bind {
             self.start_capture(ctx, CaptureTarget::Binding(i));

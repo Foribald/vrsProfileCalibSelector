@@ -387,7 +387,16 @@ impl SettingsApp {
 
     // ---- capture jobs
 
+    /// Drop the running capture and tell the input layer to stop waiting, so the engine
+    /// reacts to buttons again at once.
+    fn cancel_capture(&mut self) {
+        if let Some(job) = self.capture_job.take() {
+            job.cancel();
+        }
+    }
+
     fn start_capture(&mut self, ctx: &egui::Context, target: CaptureTarget) {
+        self.cancel_capture();
         self.capture_note = None;
         self.capture_job = Some(CaptureJob::start(
             Arc::clone(&self.ui.capture),

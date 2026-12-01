@@ -333,8 +333,17 @@ impl SettingsApp {
             logic::remove_calibration(&mut self.draft, &name);
         }
         if let Some(name) = apply {
-            self.send(UiCommand::ApplyCalibrationNow(name.clone()));
-            self.info(format!("Applying calibration '{name}'..."));
+            match self.draft.calibrations.iter().find(|c| c.name == name) {
+                Some(cal) => {
+                    let calibration_profile = cal.calibration_profile.clone();
+                    self.send(UiCommand::ApplyCalibrationNow {
+                        name: name.clone(),
+                        calibration_profile,
+                    });
+                    self.info(format!("Applying calibration '{name}'..."));
+                }
+                None => self.error(format!("Calibration '{name}' no longer exists")),
+            }
         }
     }
 }

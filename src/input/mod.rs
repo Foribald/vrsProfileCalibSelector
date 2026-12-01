@@ -7,7 +7,7 @@ pub mod winmm;
 
 use std::{
     io::{self, Write},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -33,18 +33,23 @@ pub fn stop_input_thread() {
     winmm::request_stop();
 }
 
-/// Block until some button is pressed on any connected controller, or `timeout` passes.
+/// Block until some button is pressed on any connected controller (or a keyboard key), until
+/// `timeout` passes, or until `cancel` is set (the window's "Cancel").
 /// Used by the UI's "Press to bind" and "Press to identify" (B4).
 ///
 /// Buttons already held when the call starts are ignored (they are the baseline). Returns `None`
 /// on timeout. Call it from a worker thread, not the UI thread.
-pub fn capture_next_button(timeout: Duration) -> Option<(DeviceSignature, u8)> {
+pub fn capture_next_button(
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Option<(DeviceSignature, u8)> {
     let _active = CaptureGuard::begin();
     capture_any(
         winmm::Win32Joy,
         keyboard::Win32Keys,
         timeout,
         winmm::POLL_INTERVAL,
+        &|| cancel.load(Ordering::SeqCst),
     )
 }
 
@@ -56,6 +61,7 @@ pub fn capture_any<R: winmm::SlotReader, K: keyboard::KeyReader>(
     mut keys: K,
     timeout: Duration,
     interval: Duration,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<(DeviceSignature, u8)> {
     let deadline = std::time::Instant::now() + timeout;
     let mut tracker = winmm::Tracker::new(joysticks, 1);
@@ -72,7 +78,7 @@ pub fn capture_any<R: winmm::SlotReader, K: keyboard::KeyReader>(
         if let Some(vk) = key_tracker.poll(&mut keys, &all_keys).into_iter().next() {
             return Some((DeviceSignature::keyboard(), vk));
         }
-        if std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline || cancelled() {
             return None;
         }
     }
@@ -408,6 +414,7 @@ mod capture_tests {
             keys(2, 0x78, &[]),
             Duration::from_secs(2),
             Duration::from_millis(1),
+            &|| false,
         );
         let (device, button) = got.expect("a key press");
         assert!(device.is_keyboard());
@@ -422,7 +429,25 @@ mod capture_tests {
             keys(u32::MAX, 0x78, &[0x78]),
             Duration::from_millis(60),
             Duration::from_millis(5),
+            &|| false,
         );
         assert_eq!(got, None);
+    }
+
+    #[test]
+    fn a_cancelled_capture_returns_at_once() {
+        let started = std::time::Instant::now();
+        let got = capture_any(
+            NoJoysticks,
+            keys(u32::MAX, 0x78, &[]),
+            Duration::from_secs(10),
+            Duration::from_millis(5),
+            &|| true,
+        );
+        assert_eq!(got, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "did not wait for the timeout"
+        );
     }
 }
