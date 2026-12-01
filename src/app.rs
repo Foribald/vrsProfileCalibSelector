@@ -14,10 +14,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, RwLock},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -139,11 +136,11 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
             }
         }
     });
-    let stop = Arc::new(AtomicBool::new(false));
+    // Dropped at shutdown: the discovery thread wakes up on the disconnect and exits.
+    let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(0);
     let discovery_join = spawn_named("discovery", {
         let shared = shared.clone();
-        let stop = stop.clone();
-        move || run_discovery(&shared, &stop)
+        move || run_discovery(&shared, &stop_rx)
     });
 
     let engine_join = spawn_named("engine", {
@@ -166,7 +163,7 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
 
     // Shutdown: ask everything to stop, then wait a little for each thread.
     tracing::info!("shutting down");
-    stop.store(true, Ordering::SeqCst);
+    drop(stop_tx);
     let _ = events_tx.send(EngineEvent::Shutdown);
     let _ = vrs_tx.send(VrsCmd::Shutdown);
     let _ = overlay_tx.send(OverlayCmd::Shutdown);
@@ -192,8 +189,11 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
 /// Keeps the device list in the window up to date and makes WinMM (buttons, wheel presence) see
 /// controllers plugged in after start. Driven by Windows' device notifications; falls back to
 /// polling if they are unavailable.
-fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &AtomicBool) {
+fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &crossbeam_channel::Receiver<()>) {
     let (events_tx, events) = crossbeam_channel::unbounded::<()>();
+    // Keeps the channel open even if the watcher could not start (no busy loop on a closed
+    // channel).
+    let _events_keepalive = events_tx.clone();
     let watcher = match input::hotplug::HotplugWatcher::start(events_tx) {
         Ok(w) => Some(w),
         Err(e) => {
@@ -211,22 +211,24 @@ fn run_discovery(shared: &Arc<RwLock<SharedState>>, stop: &AtomicBool) {
     let mut next_scan = Instant::now();
     let mut settle_at: Option<Instant> = None;
     let mut recheck_at: Option<Instant> = None;
-    while !stop.load(Ordering::SeqCst) {
-        // Sleep until an event arrives or the next scan is due (at most 1 s, which bounds how
-        // long shutdown takes).
+    loop {
+        // Sleep until a plug/unplug event, the next scan, or shutdown (the stop channel
+        // disconnects) - whichever comes first. No other wake-ups.
         let due = [Some(next_scan), settle_at, recheck_at]
             .into_iter()
             .flatten()
             .min()
             .unwrap_or(next_scan);
-        let wait = due
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(1));
-        if events.recv_timeout(wait).is_ok() {
-            while events.try_recv().is_ok() {}
-            let now = Instant::now();
-            settle_at = Some(now + HOTPLUG_SETTLE);
-            recheck_at = Some(now + HOTPLUG_SETTLE + HOTPLUG_RECHECK);
+        let wait = due.saturating_duration_since(Instant::now());
+        crossbeam_channel::select! {
+            recv(events) -> _ => {
+                while events.try_recv().is_ok() {}
+                let now = Instant::now();
+                settle_at = Some(now + HOTPLUG_SETTLE);
+                recheck_at = Some(now + HOTPLUG_SETTLE + HOTPLUG_RECHECK);
+            }
+            recv(stop) -> _ => break,
+            default(wait) => {}
         }
         let now = Instant::now();
         let hotplug = settle_at.is_some_and(|t| now >= t) || recheck_at.is_some_and(|t| now >= t);

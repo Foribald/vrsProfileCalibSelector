@@ -18,16 +18,12 @@ use crate::core::types::{VrsCmd, VrsReply};
 pub struct WorkerTiming {
     /// Pause between connect attempts while the wheel base is missing (PLAN: 10 s).
     pub retry_interval: Duration,
-    /// How long to wait for a command while connected (only bounds shutdown latency; there is
-    /// nothing periodic to do while connected).
-    pub idle_wait: Duration,
 }
 
 impl Default for WorkerTiming {
     fn default() -> Self {
         Self {
             retry_interval: Duration::from_secs(10),
-            idle_wait: Duration::from_millis(500),
         }
     }
 }
@@ -82,19 +78,24 @@ impl Worker {
             if !self.connected && Instant::now() >= self.next_retry && !self.try_connect() {
                 return;
             }
-            let wait = if self.connected {
-                self.timing.idle_wait
-            } else {
-                self.next_retry.saturating_duration_since(Instant::now())
-            };
-            match commands.recv_timeout(wait) {
-                Ok(cmd) => {
-                    if let Flow::Stop = self.handle(cmd) {
-                        return;
-                    }
+            // Connected: nothing is periodic, so sleep until a command arrives (`Shutdown` is a
+            // command too). Disconnected: wake up for the next connect attempt.
+            let cmd = if self.connected {
+                match commands.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => return,
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+            } else {
+                match commands
+                    .recv_timeout(self.next_retry.saturating_duration_since(Instant::now()))
+                {
+                    Ok(cmd) => cmd,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            };
+            if let Flow::Stop = self.handle(cmd) {
+                return;
             }
         }
     }
@@ -320,7 +321,6 @@ mod tests {
     fn timing() -> WorkerTiming {
         WorkerTiming {
             retry_interval: Duration::from_millis(30),
-            idle_wait: Duration::from_millis(10),
         }
     }
 
