@@ -352,6 +352,15 @@ the `calibration_overrides_profile_angle` setting. Settings schema version 3 mig
 - Release: `cargo build --release`, single exe plus a README. Optional `cargo-wix` / Inno Setup
   later.
 
+**Status (2026-11-30):** code review done in three passes (high, then medium on the fixes, then low).
+Fixed: auto rules lost at logon before the SDK connects (now deferred and replayed, dropped when
+their game/wheel goes, auto mode is off or the app is paused); the active calibration now follows the
+device's selected calibration profile; a pick still applies if something changed meanwhile; results
+never close an open list; SDK calibration calls reload first; "Apply now" uses the draft; capture
+Cancel stops at once; old autostart entries get `--minimized`; settings are clamped at startup and at
+runtime; unbindable keys fail validation. Release exe and `README.md` done. **Remaining: the user's
+run of `docs/RIG-CHECKLIST.md` on the sim rig.**
+
 ### Dependency graph
 
 ```

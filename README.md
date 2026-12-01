@@ -1,0 +1,72 @@
+# VRS Profile & Calibration Selector
+
+Switch **VRS DirectForce Pro** wheel base profiles and calibrations from a controller button (or a
+keyboard key) while you drive, without alt-tabbing.
+
+- Press the **profile** button: a small overlay lists your chosen profiles with the active one
+  highlighted. Each press moves down (and wraps around). After 5 s without a press, the highlighted
+  profile is applied. The countdown is shown on the highlighted line.
+- The **calibration** button works the same way for calibrations. A calibration is a calibration
+  profile stored on the wheel base (it holds the steering center of a rim); you create one per rim
+  once with the DirectForce Config Tool's calibration wizard.
+- **Auto profile:** applies a profile when iRacing or Le Mans Ultimate (or a game you add) starts.
+- **Auto calibration:** applies a calibration when a given wheel rim / controller is connected.
+  Devices are recognised by their USB ids, so changing USB port does not matter.
+- Runs in the tray, optionally starts with Windows, settings in JSON with import/export.
+
+Built on what [vrs-profile-switcher](https://github.com/mariuskuzmin-ux/vrs-profile-switcher) found
+out about the VRS SDK.
+
+## Requirements
+
+- Windows 10/11, a VRS DirectForce Pro wheel base.
+- The **DirectForce Config Tool** installed. The app takes VRS's own SDK out of it at runtime (no VRS
+  files are shipped). The Config Tool does not need to be running.
+- Games in **borderless or windowed** mode to see the overlay (exclusive fullscreen draws over it; the
+  optional spoken announcement covers that case).
+
+## Use
+
+1. Run `VrsProfileCalibSelector.exe`. The settings window opens; the tray icon stays when you close it.
+2. **Devices:** tick your button box / rims. **Profiles** and **Calibrations:** tick and order what the
+   buttons cycle through. **Buttons:** "Press to bind" a button (or a key) for each action.
+3. Optional: **Auto Profile**, **Auto Calibration**, **Overlay** position and size, **Start with Windows**.
+
+Settings: `%APPDATA%\VrsProfileCalibSelector\settings.json`. Logs and the extracted SDK:
+`%LOCALAPPDATA%\VrsProfileCalibSelector\`.
+
+Notes:
+- A bound keyboard key still reaches the game and other programs; function keys or the numeric keypad
+  are good choices.
+- If a game runs as administrator, the app may need to as well to see buttons and keys.
+- The Config Tool / VRS ONE do not refresh their display after the app switches; reopen them to see it.
+
+## Command line
+
+| Flag | Effect |
+|---|---|
+| `--list` | List profiles and calibration profiles (`*` = active) |
+| `--select <PROFILE>` | Switch the wheel base profile |
+| `--read-calibration` | Print the active calibration profile |
+| `--apply-calibration <CALIBRATION_PROFILE>` | Select a calibration profile |
+| `--list-controllers` | Show controllers and live button numbers |
+| `--minimized` | Start in the tray only (used by "Start with Windows") |
+| `--mock` | Use a fake wheel base (no hardware needed) |
+| `--settings-file <PATH>` | Use another settings file |
+| `--print-settings` | Print the effective settings |
+| `--console` | Show a console with the log |
+| `--overlay-demo`, `--ui-demo`, `--detect-demo` | Developer demos |
+
+## Build
+
+Rust (stable, MSVC toolchain) on Windows:
+
+```
+cargo build --release
+cargo test
+```
+
+The design and the multi-agent plan are in `docs/PLAN.md`; what was learned about the VRS SDK is in
+`docs/sdk-findings.md`; the hardware test list is `docs/RIG-CHECKLIST.md`.
+
+**Status:** not yet tested against a real wheel base (see `docs/RIG-CHECKLIST.md`).
