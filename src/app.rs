@@ -7,7 +7,8 @@
 //! input  (WinMM buttons)  ───────┤
 //! detect (games, wheels)  ───────┤                        ┌─> overlay (Win32 window)
 //! vrs-bridge (worker replies) ───┼─> engine ─────────────┤
-//! ticker (100 ms)         ───────┤                        └─> vrs-worker (SDK owner)
+//!   (the engine times its own 100 ms ticks, only while the overlay shows something)
+//!                          ───────┤                        └─> vrs-worker (SDK owner)
 //! discovery (device list for the UI, every 5 s)
 //! ```
 
@@ -39,7 +40,6 @@ use crate::{
     vrs::{WheelbaseBackend, lazy::LazyBackend, mock::MockBackend},
 };
 
-const TICK: Duration = Duration::from_millis(100);
 /// Device list refresh when no plug/unplug event arrives (the events do the real work).
 const DISCOVERY_FALLBACK: Duration = Duration::from_secs(60);
 /// Polling interval if Windows' device notifications are unavailable.
@@ -140,18 +140,6 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
         }
     });
     let stop = Arc::new(AtomicBool::new(false));
-    let ticker_join = spawn_named("ticker", {
-        let events = events_tx.clone();
-        let stop = stop.clone();
-        move || {
-            while !stop.load(Ordering::SeqCst) {
-                thread::sleep(TICK);
-                if events.send(EngineEvent::Tick).is_err() {
-                    break;
-                }
-            }
-        }
-    });
     let discovery_join = spawn_named("discovery", {
         let shared = shared.clone();
         let stop = stop.clone();
@@ -190,7 +178,6 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
         ("overlay", overlay_join),
         ("input", input_join),
         ("vrs-bridge", bridge_join),
-        ("ticker", ticker_join),
         ("discovery", discovery_join),
     ] {
         join_with_timeout(name, handle, JOIN_TIMEOUT);

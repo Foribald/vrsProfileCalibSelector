@@ -91,6 +91,9 @@ pub struct Engine {
     status_ticks: u8,
 }
 
+/// Tick period while something is on screen (countdown, frame timing).
+pub const TICK: Duration = Duration::from_millis(100);
+
 /// How long result frames stay on screen, in 100 ms ticks (the overlay hides them itself after
 /// about 1 s / 2 s; a pending frame is shown after that).
 const APPLIED_TICKS: u8 = 11;
@@ -136,13 +139,48 @@ impl Engine {
     }
 
     /// Run until `Shutdown` or until every sender is gone.
+    ///
+    /// Idle, the engine sleeps until an event arrives. Only while something is on screen (an
+    /// open list, a result frame, a held-back failure) does it tick itself every [`TICK`] to
+    /// drive the countdown and the frame timing; nothing else wakes it up.
     pub fn run(mut self, events: Receiver<EngineEvent>) {
-        while let Ok(event) = events.recv() {
-            if !self.handle(event, Instant::now()) {
+        let mut next_tick: Option<Instant> = None;
+        loop {
+            let event = match next_tick {
+                Some(due) => {
+                    match events.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                        Ok(event) => Some(event),
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None => match events.recv() {
+                    Ok(event) => Some(event),
+                    Err(_) => break,
+                },
+            };
+            let now = Instant::now();
+            if let Some(event) = event
+                && !self.handle(event, now)
+            {
                 break;
+            }
+            if next_tick.is_some_and(|due| now >= due) {
+                self.handle(EngineEvent::Tick, now);
+                next_tick = None;
+            }
+            if self.needs_tick() {
+                next_tick.get_or_insert(now + TICK);
+            } else {
+                next_tick = None;
             }
         }
         let _ = self.overlay.send(OverlayCmd::Hide);
+    }
+
+    /// Something time-driven is going on (countdown, frame timing).
+    fn needs_tick(&self) -> bool {
+        self.list_open() || self.status_ticks > 0 || self.pending_frame.is_some()
     }
 
     /// Keyboard keys that have a binding.
@@ -653,6 +691,7 @@ impl Engine {
     // ------------------------------------------------------------------ feedback
 
     fn succeed(&mut self, kind: SelectorKind, name: &str) {
+        tracing::info!("{} '{name}' applied", kind.title());
         self.status_frame(kind, OverlayStatus::Applied(name.to_owned()));
         self.update_shared(|s| s.status = None);
         if self.settings.general.speak {
@@ -1703,5 +1742,52 @@ mod tests {
         r.press(7, Duration::ZERO);
         r.tick(Duration::from_millis(100));
         assert!(r.engine.profile_sel.is_open(), "500 ms minimum, still open");
+    }
+
+    #[test]
+    fn idle_needs_no_tick_but_an_open_list_does() {
+        let mut r = rig();
+        assert!(!r.engine.needs_tick(), "nothing on screen: sleep");
+        r.press(7, Duration::ZERO);
+        assert!(r.engine.needs_tick(), "countdown running");
+        r.tick(T); // one press, timeout: closes without applying
+        assert!(!r.engine.needs_tick(), "closed: sleep again");
+
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "GT3".into(),
+            result: Ok(()),
+        });
+        assert!(r.engine.needs_tick(), "a result frame is showing");
+        for i in 1..=APPLIED_TICKS {
+            r.tick(T + Duration::from_millis(100 * u64::from(i)));
+        }
+        assert!(!r.engine.needs_tick(), "frame expired: sleep again");
+    }
+
+    #[test]
+    fn run_ticks_itself_while_a_list_is_open() {
+        let mut s = settings();
+        s.general.selection_timeout_ms = 500;
+        let Rig { engine, vrs, .. } = rig_with(s);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let worker = std::thread::spawn(move || engine.run(rx));
+        let press = || {
+            EngineEvent::Input(InputEvent::ButtonDown {
+                device: wheel(),
+                button: 7,
+            })
+        };
+        tx.send(press()).unwrap(); // opens on the active profile (Formula)
+        tx.send(press()).unwrap(); // Hypercar
+        // No Tick events are sent: the engine must time the 500 ms selection itself.
+        let cmd = vrs
+            .recv_timeout(Duration::from_secs(3))
+            .expect("applied after the timeout");
+        assert!(
+            matches!(cmd, VrsCmd::ApplyProfile(ref n) if n == "Hypercar"),
+            "{cmd:?}"
+        );
+        tx.send(EngineEvent::Shutdown).unwrap();
+        worker.join().unwrap();
     }
 }
