@@ -104,6 +104,14 @@ and ASCII is all we send.
 
 ## 3. Marshaling details Rust must replicate (SWIG chores)
 
+> **Correction from the first rig run (2026-11-30).** Three exports return **wide** strings through a
+> separate callback, `SWIGRegisterWStringCallback_DirectForceSdk` (`wchar_t*` in, pointer out):
+> `CSharp_GetDeviceName`, `CSharp_DeviceNode_friendly_name_get` and `CSharp_OperationStatus_msg_get`.
+> Without it, the first `friendly_name` call jumped to address 0 (access violation right after
+> `GetDevicesList()`). Confirmed in the disassembly: those three load the wide slot, every other string
+> getter loads the narrow one. `RealSdk` now registers the wide-string callback and the wide-string
+> exception callback (`SWIGRegisterWStringExceptionCallback_DirectForceSdk`) and reads those three as UTF-16.
+
 1. **String callback (mandatory).** Every `cstr`-returning export returns whatever the registered callback
    returns. Before the first call, call
    `SWIGRegisterStringCallback_DirectForceSdk(extern "C" fn(*const c_char) -> *const c_char)`. The callback
