@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::Sender;
 
 use crate::core::{
     settings::{OverlaySettings, Settings},
@@ -123,12 +123,6 @@ struct Status {
     at: Instant,
 }
 
-/// A calibration read that has been sent to the wheel base and not answered yet.
-struct PendingCapture {
-    name: String,
-    rx: Receiver<Result<String, String>>,
-}
-
 struct SettingsApp {
     ui: UiContext,
     /// What the widgets edit.
@@ -154,10 +148,6 @@ struct SettingsApp {
 
     capture_job: Option<CaptureJob>,
     capture_note: Option<String>,
-    pending_capture: Option<PendingCapture>,
-    new_calibration_name: String,
-    /// Rejected (empty or duplicate) calibration names being typed, by committed name.
-    cal_name_edits: HashMap<String, String>,
 
     io: io::IoState,
 
@@ -203,9 +193,6 @@ impl SettingsApp {
             save_error: None,
             capture_job: None,
             capture_note: None,
-            pending_capture: None,
-            new_calibration_name: String::new(),
-            cal_name_edits: HashMap::new(),
             io: io::IoState::default(),
             exe_buffers: HashMap::new(),
             new_game_name: String::new(),
@@ -357,7 +344,6 @@ impl SettingsApp {
         }
 
         self.poll_capture_job();
-        self.poll_calibration_capture();
         self.poll_io();
     }
 
@@ -460,45 +446,6 @@ impl SettingsApp {
             CaptureOutcome::Unavailable => {
                 self.capture_note = Some("Button capture is not available.".into());
             }
-        }
-    }
-
-    fn start_calibration_capture(&mut self, name: String) {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        self.send(UiCommand::CaptureCalibration(tx));
-        self.pending_capture = Some(PendingCapture { name, rx });
-    }
-
-    fn poll_calibration_capture(&mut self) {
-        let Some(p) = &self.pending_capture else {
-            return;
-        };
-        let result = match p.rx.try_recv() {
-            Ok(r) => r,
-            Err(crossbeam_channel::TryRecvError::Empty) => return,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                Err("the wheel base did not answer".to_string())
-            }
-        };
-        let name = p.name.clone();
-        self.pending_capture = None;
-        match result {
-            Ok(profile) => {
-                let unique = logic::unique_name(
-                    &name,
-                    self.draft.calibrations.iter().map(|c| c.name.as_str()),
-                );
-                self.draft
-                    .calibrations
-                    .push(crate::core::types::Calibration {
-                        name: unique.clone(),
-                        calibration_profile: profile.clone(),
-                    });
-                self.info(format!(
-                    "Captured '{unique}': calibration profile '{profile}'"
-                ));
-            }
-            Err(e) => self.error(format!("Could not read the wheel base: {e}")),
         }
     }
 
@@ -622,7 +569,7 @@ impl eframe::App for SettingsApp {
         if changed {
             ctx.request_repaint_after(self.gate.quiet() / 2);
         }
-        if self.capture_job.is_some() || self.pending_capture.is_some() {
+        if self.capture_job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }

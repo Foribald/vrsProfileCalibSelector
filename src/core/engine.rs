@@ -601,9 +601,6 @@ impl Engine {
                     self.fail(SelectorKind::Calibration, "Wheel base not connected");
                 }
             }
-            UiCommand::CaptureCalibration(reply) => {
-                let _ = self.vrs.send(VrsCmd::ReadCalibration(reply));
-            }
             UiCommand::SetPaused(paused) => {
                 self.paused = paused;
                 if paused {
@@ -1195,9 +1192,6 @@ mod tests {
             }),
             r.t0,
         );
-        let (tx, _rx) = crossbeam_channel::bounded(1);
-        r.engine
-            .handle(EngineEvent::Ui(UiCommand::CaptureCalibration(tx)), r.t0);
         let cmds = r.vrs_cmds();
         assert!(
             matches!(
@@ -1205,8 +1199,7 @@ mod tests {
                 [
                     VrsCmd::Refresh,
                     VrsCmd::ApplyProfile(_),
-                    VrsCmd::ApplyCalibration { .. },
-                    VrsCmd::ReadCalibration(_)
+                    VrsCmd::ApplyCalibration { .. }
                 ]
             ),
             "{cmds:?}"

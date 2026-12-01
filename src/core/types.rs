@@ -3,7 +3,6 @@
 //! Owned by the Lead. Agents must not edit this file; ask the Lead for changes.
 //! Everything that crosses a thread boundary or a module boundary is defined here.
 
-use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 
 use super::settings::{OverlaySettings, Settings};
@@ -142,8 +141,6 @@ pub enum VrsCmd {
         name: String,
         calibration_profile: String,
     },
-    /// Read the name of the calibration profile that is active on the device.
-    ReadCalibration(Sender<Result<String, String>>),
     Shutdown,
 }
 
@@ -241,9 +238,6 @@ pub enum UiCommand {
         name: String,
         calibration_profile: String,
     },
-    /// Read the device's active calibration profile name so the UI can store it as a new
-    /// calibration.
-    CaptureCalibration(Sender<Result<String, String>>),
     /// Pause/resume button handling and auto rules (tray menu).
     SetPaused(bool),
 }

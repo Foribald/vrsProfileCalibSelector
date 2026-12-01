@@ -131,33 +131,21 @@ pub fn parse_exe_list(text: &str) -> Vec<String> {
 
 // ------------------------------------------------------------------------------ calibrations
 
-/// Rename a calibration everywhere it is referenced (cycle list and auto rules).
-pub fn rename_calibration(settings: &mut Settings, old: &str, new: &str) {
-    if old == new {
-        return;
-    }
-    for c in &mut settings.calibrations {
-        if c.name == old {
-            c.name = new.to_string();
+/// Make every calibration profile on the wheel base a calibration of the same name (the
+/// Calibrations tab lists the device's profiles directly). Existing entries are kept. Returns
+/// whether anything was added.
+pub fn sync_calibrations(settings: &mut Settings, on_device: &[String]) -> bool {
+    let mut added = false;
+    for name in on_device {
+        if !settings.calibrations.iter().any(|c| &c.name == name) {
+            settings.calibrations.push(crate::core::types::Calibration {
+                name: name.clone(),
+                calibration_profile: name.clone(),
+            });
+            added = true;
         }
     }
-    for n in &mut settings.calibration_list {
-        if n == old {
-            *n = new.to_string();
-        }
-    }
-    for r in &mut settings.auto_calibration.rules {
-        if r.calibration == old {
-            r.calibration = new.to_string();
-        }
-    }
-}
-
-/// Delete a calibration and its entry in the cycle list. Auto rules that used it stay (the UI
-/// flags them) so the user can pick another calibration.
-pub fn remove_calibration(settings: &mut Settings, name: &str) {
-    settings.calibrations.retain(|c| c.name != name);
-    settings.calibration_list.retain(|n| n != name);
+    added
 }
 
 pub fn calibration_names(settings: &Settings) -> Vec<String> {
@@ -353,33 +341,6 @@ pub fn soft_warnings(settings: &Settings, device_profiles: Option<&[String]>) ->
         }
     }
     out
-}
-
-/// May the calibration at `index` be renamed to `candidate`? Names must be non-empty and
-/// unique among the other calibrations. `names` are all current calibration names.
-pub fn calibration_name_available(names: &[String], index: usize, candidate: &str) -> bool {
-    !candidate.trim().is_empty()
-        && !names
-            .iter()
-            .enumerate()
-            .any(|(i, n)| i != index && n == candidate)
-}
-
-/// Name problems of one calibration row (empty or duplicate), for inline display.
-pub fn calibration_name_problem(settings: &Settings, index: usize) -> Option<&'static str> {
-    let c = settings.calibrations.get(index)?;
-    if c.name.trim().is_empty() {
-        Some("name must not be empty")
-    } else if settings
-        .calibrations
-        .iter()
-        .enumerate()
-        .any(|(i, o)| i != index && o.name == c.name)
-    {
-        Some("duplicate name")
-    } else {
-        None
-    }
 }
 
 // ------------------------------------------------------------------------------ import diff
@@ -707,57 +668,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rename_and_remove_calibration_follow_references() {
-        let mut s = Settings {
-            calibrations: vec![cal("A", "p1"), cal("B", "p2")],
-            calibration_list: names(&["B", "A"]),
-            ..Settings::default()
-        };
-        s.auto_calibration.rules.push(CalibrationRule {
-            enabled: true,
-            wheel: DeviceSignature::new(1, 2),
-            calibration: "A".into(),
-        });
-        rename_calibration(&mut s, "A", "Z");
-        assert_eq!(s.calibrations[0].name, "Z");
-        assert_eq!(s.calibration_list, ["B", "Z"]);
-        assert_eq!(s.auto_calibration.rules[0].calibration, "Z");
-        remove_calibration(&mut s, "Z");
-        assert_eq!(s.calibrations.len(), 1);
-        assert_eq!(s.calibration_list, ["B"]);
-        // the rule is left alone but flagged
-        let w = soft_warnings(&s, None);
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].contains("'Z'"));
-    }
-
-    #[test]
-    fn rename_availability() {
-        let n = names(&["A", "B"]);
-        assert!(calibration_name_available(&n, 0, "A"), "own name is fine");
-        assert!(calibration_name_available(&n, 0, "C"));
-        assert!(!calibration_name_available(&n, 0, "B"), "taken by another");
-        assert!(!calibration_name_available(&n, 0, ""));
-        assert!(!calibration_name_available(&n, 0, "  "));
-    }
-
-    #[test]
-    fn calibration_name_problems() {
-        let mut s = Settings {
-            calibrations: vec![cal("A", "p"), cal("A", "p"), cal(" ", "p")],
-            ..Settings::default()
-        };
-        assert_eq!(calibration_name_problem(&s, 0), Some("duplicate name"));
-        assert_eq!(
-            calibration_name_problem(&s, 2),
-            Some("name must not be empty")
-        );
-        s.calibrations.truncate(1);
-        assert_eq!(calibration_name_problem(&s, 0), None);
-        assert_eq!(calibration_name_problem(&s, 5), None);
-    }
-
     fn named(vid: u16, pid: u16, name: &str, serial: Option<&str>) -> DeviceSignature {
         let mut s = DeviceSignature::new(vid, pid).with_name(name);
         s.serial = serial.map(str::to_string);
@@ -981,5 +891,23 @@ mod tests {
         let devices = binding_devices(&s);
         assert_eq!(devices.len(), 2);
         assert!(devices[0].is_keyboard(), "keyboard first");
+    }
+
+    #[test]
+    fn device_calibration_profiles_become_calibrations_once() {
+        let mut s = Settings::default();
+        let device = vec!["dwheel".to_string(), "fwheel".to_string()];
+        assert!(sync_calibrations(&mut s, &device));
+        let names: Vec<_> = s
+            .calibrations
+            .iter()
+            .map(|c| (c.name.as_str(), c.calibration_profile.as_str()))
+            .collect();
+        assert_eq!(names, [("dwheel", "dwheel"), ("fwheel", "fwheel")]);
+        assert!(
+            !sync_calibrations(&mut s, &device),
+            "nothing new the second time"
+        );
+        s.validate().unwrap();
     }
 }

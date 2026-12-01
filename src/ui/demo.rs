@@ -200,7 +200,6 @@ fn fake_engine(rx: Receiver<EngineEvent>, shared: Arc<RwLock<SharedState>>, log_
         .append(true)
         .open(&log_path)
         .ok();
-    let mut canned = 0usize;
     for event in rx {
         let line = match &event {
             EngineEvent::SettingsChanged(s) => format!(
@@ -220,13 +219,6 @@ fn fake_engine(rx: Receiver<EngineEvent>, shared: Arc<RwLock<SharedState>>, log_
         }
         if let EngineEvent::Ui(cmd) = event {
             match cmd {
-                UiCommand::CaptureCalibration(reply) => {
-                    canned += 1;
-                    std::thread::sleep(Duration::from_millis(400));
-                    let _ = reply.send(Ok(MOCK_CALIBRATION_PROFILES
-                        [canned % MOCK_CALIBRATION_PROFILES.len()]
-                    .to_string()));
-                }
                 UiCommand::SetPaused(p) => {
                     if let Ok(mut s) = shared.write() {
                         s.paused = p;

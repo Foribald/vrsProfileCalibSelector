@@ -205,20 +205,6 @@ impl Worker {
                 }
                 sent && self.refresh_after_change(false)
             }
-            VrsCmd::ReadCalibration(reply) => {
-                // The active calibration profile is the device's "current calibration".
-                let active = self.backend.list_calibration_profiles().and_then(|l| {
-                    l.current_name()
-                        .map(str::to_string)
-                        .ok_or_else(|| VrsError::Sdk("no calibration profile is active".into()))
-                });
-                let (result, lost) = Self::text(active);
-                let _ = reply.send(result);
-                if lost {
-                    self.lost_connection();
-                }
-                true
-            }
         };
         if alive { Flow::Continue } else { Flow::Stop }
     }
@@ -487,10 +473,6 @@ mod tests {
             VrsReply::CalibrationProfiles(Ok(c)) => assert_eq!(c.current_name(), Some("GT rim")),
             other => panic!("{other:?}"),
         }
-        // And the device really has it.
-        let (tx, rx) = bounded(1);
-        rig.cmds.send(VrsCmd::ReadCalibration(tx)).unwrap();
-        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Ok("GT rim".to_string()));
         rig.shutdown();
     }
 
@@ -517,19 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn read_calibration_answers_on_the_given_sender() {
-        let (b, _) = test_backend(false);
-        let rig = start(b);
-        rig.expect_connection(true);
-        rig.expect_lists();
-        let (tx, rx) = bounded(1);
-        rig.cmds.send(VrsCmd::ReadCalibration(tx)).unwrap();
-        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Ok("F28 rim".to_string()));
-        assert!(rig.replies.try_recv().is_err(), "no stray worker reply");
-        rig.shutdown();
-    }
-
-    #[test]
     fn disconnect_during_a_command_then_reconnect() {
         let (b, h) = test_backend(false);
         let rig = start(b);
@@ -543,10 +512,6 @@ mod tests {
             other => panic!("{other:?}"),
         }
         rig.expect_connection(false);
-        // A command while disconnected is answered with an error, not a hang or panic.
-        let (tx, rx) = bounded(1);
-        rig.cmds.send(VrsCmd::ReadCalibration(tx)).unwrap();
-        assert!(rx.recv_timeout(WAIT).unwrap().is_err());
 
         h.unplugged.store(false, Ordering::SeqCst);
         rig.expect_connection(true);
