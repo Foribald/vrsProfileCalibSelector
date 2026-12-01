@@ -34,6 +34,12 @@ pub fn stop_input_thread() {
     rawinput::stop();
 }
 
+/// The settings window's event loop takes keyboard raw input when it is created; give it back
+/// to the input thread (see `rawinput::reclaim_keyboard`).
+pub fn reclaim_keyboard() {
+    rawinput::reclaim_keyboard();
+}
+
 /// Block until some button is pressed on any connected controller (or a keyboard key), until
 /// `timeout` passes, or until `cancel` is set (the window's "Cancel").
 /// Used by the UI's "Press to bind" and "Press to identify" (B4).

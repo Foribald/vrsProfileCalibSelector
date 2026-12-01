@@ -381,6 +381,17 @@ pub fn kv_row(ui: &mut Ui, key: &str, value: RichText) {
     });
 }
 
+/// Like [`kv_row`], but the value is cut with "..." when too long and `tip` shows on hover.
+pub fn kv_row_tip(ui: &mut Ui, key: &str, value: RichText, tip: &str) {
+    ui.horizontal(|ui| {
+        ui.label(muted(key));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(value).truncate())
+                .on_hover_text(tip);
+        });
+    });
+}
+
 /// Pill navigation item for the left rail. The active one sits on `surface-container-highest`
 /// with a hairline and a crimson-tinted icon; others are `outline` text that lights up on hover.
 pub fn nav_item(

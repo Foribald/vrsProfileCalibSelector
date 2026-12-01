@@ -214,6 +214,52 @@ pub fn binding_devices(settings: &Settings) -> Vec<DeviceSignature> {
 }
 
 /// `Ascher F28-SC (1FC9:8253)` plus the serial if there is one.
+/// Most bindings the rail lists before `+N`.
+const RAIL_BINDINGS: usize = 3;
+
+/// What the rail shows for the buttons bound to `action`: a short text and the full list (one
+/// per line) for its tooltip. One binding: `BTN 7` / `F9`; several: `B7 · B9 · F9`, at most three
+/// then `+N`; none: `Unbound`.
+pub fn binding_summary(
+    bindings: &[crate::core::settings::Binding],
+    action: crate::core::settings::BindingAction,
+) -> (String, String) {
+    use crate::input::keyboard::key_name;
+    let bound: Vec<_> = bindings.iter().filter(|b| b.action == action).collect();
+    if bound.is_empty() {
+        return ("Unbound".into(), "No button bound".into());
+    }
+    let full = bound
+        .iter()
+        .map(|b| {
+            if b.device.is_keyboard() {
+                format!("Key {}", key_name(b.button))
+            } else {
+                format!("BTN {} on {}", b.button, device_label(&b.device))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut short: Vec<String> = Vec::new();
+    for b in &bound {
+        let item = match (b.device.is_keyboard(), bound.len()) {
+            (true, _) => key_name(b.button),
+            (false, 1) => format!("BTN {}", b.button),
+            (false, _) => format!("B{}", b.button),
+        };
+        if !short.contains(&item) {
+            short.push(item);
+        }
+    }
+    let extra = short.len().saturating_sub(RAIL_BINDINGS);
+    short.truncate(RAIL_BINDINGS);
+    let mut text = short.join(" \u{00B7} ");
+    if extra > 0 {
+        text.push_str(&format!(" +{extra}"));
+    }
+    (text, full)
+}
+
 pub fn device_label(sig: &DeviceSignature) -> String {
     if sig.is_keyboard() {
         return "Keyboard".to_string();
@@ -909,5 +955,44 @@ mod tests {
             "nothing new the second time"
         );
         s.validate().unwrap();
+    }
+
+    #[test]
+    fn binding_summary_is_short_and_lists_every_binding() {
+        use crate::core::settings::{Binding, BindingAction};
+        let wheel = DeviceSignature::new(0x1FC9, 0x8253).with_name("Ascher F28");
+        let bind = |device: &DeviceSignature, button: u8, action| Binding {
+            action,
+            device: device.clone(),
+            button,
+        };
+        let kb = DeviceSignature::keyboard();
+        assert_eq!(binding_summary(&[], BindingAction::Profile).0, "Unbound");
+        let one = [bind(&wheel, 7, BindingAction::Profile)];
+        assert_eq!(binding_summary(&one, BindingAction::Profile).0, "BTN 7");
+        assert_eq!(
+            binding_summary(&one, BindingAction::Calibration).0,
+            "Unbound"
+        );
+
+        let several = [
+            bind(&wheel, 7, BindingAction::Profile),
+            bind(&kb, 0x78, BindingAction::Profile), // F9
+            bind(&wheel, 8, BindingAction::Calibration),
+            bind(&wheel, 9, BindingAction::Profile),
+        ];
+        let (short, full) = binding_summary(&several, BindingAction::Profile);
+        assert_eq!(short, "B7 \u{00B7} F9 \u{00B7} B9");
+        assert_eq!(full.lines().count(), 3);
+        assert!(full.contains("BTN 7 on"), "{full}");
+        assert!(full.contains("Key F9"), "{full}");
+
+        let many: Vec<_> = (1..=5)
+            .map(|n| bind(&wheel, n, BindingAction::Profile))
+            .collect();
+        assert_eq!(
+            binding_summary(&many, BindingAction::Profile).0,
+            "B1 \u{00B7} B2 \u{00B7} B3 +2"
+        );
     }
 }

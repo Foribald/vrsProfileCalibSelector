@@ -46,15 +46,16 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::{
-                GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT,
-                RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_DEVICE_INFO,
-                RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME,
-                RIDI_PREPARSEDDATA, RIM_TYPEHID, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+                GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList,
+                GetRegisteredRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
+                RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_DEVICE_INFO, RID_INPUT, RIDEV_DEVNOTIFY,
+                RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RIM_TYPEHID,
+                RIM_TYPEKEYBOARD, RegisterRawInputDevices,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
                 HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-                WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_INPUT,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_INPUT,
                 WM_INPUT_DEVICE_CHANGE, WNDCLASSEXW,
             },
         },
@@ -71,6 +72,9 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static CONNECTED: RwLock<Option<Vec<DeviceSignature>>> = RwLock::new(None);
 /// "Press to bind" listener: every press is also sent here while it is set.
 static CAPTURE: Mutex<Option<Sender<(DeviceSignature, u8)>>> = Mutex::new(None);
+
+/// Re-register the input window (see [`reclaim_keyboard`]).
+const WM_RECLAIM: u32 = WM_APP + 1;
 
 const GIDC_ARRIVAL: usize = 1;
 const GIDC_REMOVAL: usize = 2;
@@ -110,6 +114,60 @@ pub fn stop() {
     if hwnd != 0 {
         // SAFETY: posting to a window handle we created; a stale handle only returns an error.
         let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Take keyboard raw input back for the input thread. Windows keeps one raw-input target per
+/// device type and process, and the settings window's event loop (winit) registers its own
+/// window for keyboard and mouse when it is created, which silently stops bound keys from
+/// reaching us. Call this once that event loop exists. Only the keyboard and controllers are
+/// registered again; the mouse stays with the window.
+pub fn reclaim_keyboard() {
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        // SAFETY: posting to a window handle we created; a stale handle only returns an error.
+        let _ =
+            unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), WM_RECLAIM, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The window keyboard raw input goes to in this process (`Some(0)`: the focused window,
+/// `None`: keyboard not registered).
+fn keyboard_target() -> Option<isize> {
+    let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+    let mut count = 0u32;
+    // SAFETY: count query, then a buffer of `count` entries.
+    unsafe { GetRegisteredRawInputDevices(None, &mut count, size) };
+    let mut list = vec![RAWINPUTDEVICE::default(); count as usize];
+    let got = unsafe { GetRegisteredRawInputDevices(Some(list.as_mut_ptr()), &mut count, size) };
+    list.truncate(if got == u32::MAX { 0 } else { got as usize });
+    list.iter()
+        .find(|d| {
+            d.usUsagePage == HID_USAGE_PAGE_GENERIC && d.usUsage == HID_USAGE_GENERIC_KEYBOARD
+        })
+        .map(|d| d.hwndTarget.0 as isize)
+}
+
+/// Controllers (buttons, plug/unplug) and the keyboard (bound keys), to `hwnd`, even while
+/// another app has the focus.
+fn register_devices(hwnd: HWND) -> Result<(), String> {
+    let flags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
+    let wanted = [
+        (HID_USAGE_GENERIC_JOYSTICK, flags),
+        (HID_USAGE_GENERIC_GAMEPAD, flags),
+        (HID_USAGE_GENERIC_MULTI_AXIS_CONTROLLER, flags),
+        (HID_USAGE_GENERIC_KEYBOARD, RIDEV_INPUTSINK),
+    ]
+    .map(|(usage, flags)| RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: usage,
+        dwFlags: flags,
+        hwndTarget: hwnd,
+    });
+    // SAFETY: valid device array and the size of one element.
+    unsafe {
+        RegisterRawInputDevices(&wanted, std::mem::size_of::<RAWINPUTDEVICE>() as u32)
+            .map_err(|e| format!("RegisterRawInputDevices failed: {e}"))
     }
 }
 
@@ -240,24 +298,7 @@ fn run(events: Sender<EngineEvent>) -> Result<(), String> {
         })
     });
 
-    let flags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
-    let wanted = [
-        (HID_USAGE_GENERIC_JOYSTICK, flags),
-        (HID_USAGE_GENERIC_GAMEPAD, flags),
-        (HID_USAGE_GENERIC_MULTI_AXIS_CONTROLLER, flags),
-        (HID_USAGE_GENERIC_KEYBOARD, RIDEV_INPUTSINK),
-    ]
-    .map(|(usage, flags)| RAWINPUTDEVICE {
-        usUsagePage: HID_USAGE_PAGE_GENERIC,
-        usUsage: usage,
-        dwFlags: flags,
-        hwndTarget: hwnd,
-    });
-    // SAFETY: valid device array and the size of one element.
-    unsafe {
-        RegisterRawInputDevices(&wanted, std::mem::size_of::<RAWINPUTDEVICE>() as u32)
-            .map_err(|e| format!("RegisterRawInputDevices failed: {e}"))?;
-    }
+    register_devices(hwnd)?;
     WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
     load_present_devices();
     tracing::info!("raw input: listening for controller buttons and keys (no polling)");
@@ -290,6 +331,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_INPUT_DEVICE_CHANGE => {
             on_device_change(wparam.0, HANDLE(lparam.0 as *mut _));
+            true
+        }
+        WM_RECLAIM => {
+            let ours = hwnd.0 as isize;
+            if keyboard_target() != Some(ours) {
+                match register_devices(hwnd) {
+                    Ok(()) => tracing::info!(
+                        "raw input: keyboard taken back from the settings window (bound keys \
+                         work again)"
+                    ),
+                    Err(e) => tracing::warn!("raw input: taking the keyboard back failed: {e}"),
+                }
+            }
             true
         }
         WM_CLOSE => {
@@ -732,5 +786,40 @@ mod tests {
         let start = Instant::now();
         assert_eq!(capture(Duration::from_millis(150), &cancel), None);
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_keyboard_is_taken_back_after_another_window_registers_it() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let wait_for = |cond: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !cond() {
+                assert!(start.elapsed() < Duration::from_secs(3), "timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&|| WINDOW.load(Ordering::SeqCst) != 0);
+        let ours = WINDOW.load(Ordering::SeqCst);
+        assert_eq!(keyboard_target(), Some(ours));
+
+        // What winit does when the settings window's event loop is created (here: target the
+        // focused window, as `DeviceEvents::WhenFocused` without a window would).
+        let steal = [RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_KEYBOARD,
+            dwFlags: Default::default(),
+            hwndTarget: HWND::default(),
+        }];
+        unsafe {
+            RegisterRawInputDevices(&steal, std::mem::size_of::<RAWINPUTDEVICE>() as u32).unwrap()
+        };
+        assert_ne!(keyboard_target(), Some(ours), "the keyboard went elsewhere");
+
+        reclaim_keyboard();
+        wait_for(&|| keyboard_target() == Some(ours));
+
+        stop();
+        handle.join().unwrap();
     }
 }

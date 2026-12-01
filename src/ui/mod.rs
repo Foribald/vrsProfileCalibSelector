@@ -702,22 +702,20 @@ impl SettingsApp {
                                     "Calibration",
                                     theme::mono(calibration).color(ON_SURFACE),
                                 );
-                                theme::kv_row(
-                                    ui,
-                                    "Profile Button",
-                                    theme::mono(self.binding_text(
-                                        crate::core::settings::BindingAction::Profile,
-                                    ))
-                                    .color(PRIMARY),
-                                );
-                                theme::kv_row(
-                                    ui,
-                                    "Calibration Button",
-                                    theme::mono(self.binding_text(
-                                        crate::core::settings::BindingAction::Calibration,
-                                    ))
-                                    .color(PRIMARY),
-                                );
+                                use crate::core::settings::BindingAction;
+                                for (label, action) in [
+                                    ("Profile Button", BindingAction::Profile),
+                                    ("Calibration Button", BindingAction::Calibration),
+                                ] {
+                                    let (short, full) =
+                                        logic::binding_summary(&self.draft.bindings, action);
+                                    theme::kv_row_tip(
+                                        ui,
+                                        label,
+                                        theme::mono(short).color(PRIMARY),
+                                        &full,
+                                    );
+                                }
                             });
                         });
                     let height = card.response.rect.height();
@@ -727,15 +725,6 @@ impl SettingsApp {
                     }
                 }
             });
-    }
-
-    /// `BTN 7`, `F9` or `Unbound` for the first binding of `action`.
-    fn binding_text(&self, action: crate::core::settings::BindingAction) -> String {
-        match self.draft.bindings.iter().find(|b| b.action == action) {
-            Some(b) if b.device.is_keyboard() => crate::input::keyboard::key_name(b.button),
-            Some(b) => format!("BTN {}", b.button),
-            None => "Unbound".to_string(),
-        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui, problems: &[String]) {
@@ -883,6 +872,9 @@ fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOu
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
+            // The event loop that runs this window has just registered itself for keyboard raw
+            // input, which stops bound keys from reaching the input thread: take it back.
+            crate::input::reclaim_keyboard();
             *WINDOW_CTX.lock().unwrap_or_else(|p| p.into_inner()) = Some(cc.egui_ctx.clone());
             Ok(Box::new(SettingsApp::new(ctx, tray, app_outcome)))
         }),
