@@ -204,6 +204,33 @@ impl Dib {
     }
 }
 
+/// Make the app's embedded Instrument Sans available to GDI (process-private, once). If this
+/// fails GDI falls back to a system font.
+fn register_fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for bytes in [
+            &include_bytes!("../../assets/fonts/InstrumentSans-Regular.ttf")[..],
+            &include_bytes!("../../assets/fonts/InstrumentSans-SemiBold.ttf")[..],
+        ] {
+            let mut count = 0u32;
+            // SAFETY: GDI copies the font data; the pointer and length describe a valid slice.
+            let handle = unsafe {
+                windows::Win32::Graphics::Gdi::AddFontMemResourceEx(
+                    bytes.as_ptr() as *const core::ffi::c_void,
+                    bytes.len() as u32,
+                    None,
+                    // Declared `*const` by the bindings, but Windows writes the count here.
+                    std::ptr::addr_of_mut!(count) as *const u32,
+                )
+            };
+            if handle.is_invalid() || count == 0 {
+                tracing::warn!("overlay: could not register the Instrument Sans font");
+            }
+        }
+    });
+}
+
 fn make_font(height_px: i32, weight: i32, face: PCWSTR) -> Gdi {
     // SAFETY: plain GDI call; `face` is a valid NUL-terminated wide string.
     let font: HFONT = unsafe {
@@ -260,16 +287,18 @@ pub struct Frame {
 
 type Rgb = (u8, u8, u8);
 
-const PANEL: Rgb = (18, 20, 26);
+// VRS DirectForce design system (docs/vrs_directforce_design_system.md): carbon surface, racing
+// crimson for the highlighted entry, telemetry teal for the active entry and success.
+const PANEL: Rgb = (0x10, 0x13, 0x1A); // surface
 const PANEL_ALPHA: f32 = 0.96;
-const BAR: Rgb = (44, 104, 196);
-const BAR_ALPHA: f32 = 0.85;
-const C_TITLE: Rgb = (140, 156, 180);
-const C_ITEM: Rgb = (214, 218, 226);
-const C_HIGHLIGHT: Rgb = (255, 255, 255);
-const C_ACTIVE: Rgb = (112, 214, 140);
-const C_OK: Rgb = (112, 224, 144);
-const C_ERR: Rgb = (255, 118, 118);
+const BAR: Rgb = (0xE1, 0x1D, 0x48); // primary-container (crimson)
+const BAR_ALPHA: f32 = 0.95;
+const C_TITLE: Rgb = (0xAC, 0x88, 0x89); // outline
+const C_ITEM: Rgb = (0xE0, 0xE2, 0xEC); // on-surface
+const C_HIGHLIGHT: Rgb = (0xFF, 0xFA, 0xF9); // on-primary-container
+const C_ACTIVE: Rgb = (0x74, 0xD8, 0xBD); // tertiary (teal)
+const C_OK: Rgb = (0x74, 0xD8, 0xBD);
+const C_ERR: Rgb = (0xFF, 0xB4, 0xAB); // error
 
 fn pack(r: f32, g: f32, b: f32, a: f32) -> u32 {
     let q = |v: f32| (v.clamp(0.0, 255.0) + 0.5) as u32;
@@ -364,8 +393,9 @@ fn fit(dc: HDC, text: &str, max_w: i32) -> String {
 /// or GDI resources cannot be created.
 pub fn render_frame(model: &OverlayModel, font_px: i32) -> Option<Frame> {
     let font_px = font_px.max(8);
-    let font = make_font(font_px, FW_NORMAL.0 as i32, w!("Segoe UI"));
-    let font_bold = make_font(font_px, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
+    register_fonts();
+    let font = make_font(font_px, FW_NORMAL.0 as i32, w!("Instrument Sans"));
+    let font_bold = make_font(font_px, FW_SEMIBOLD.0 as i32, w!("Instrument Sans"));
     let sym_px = (font_px as f32 * 0.8).round() as i32;
     let font_sym = make_font(sym_px, FW_NORMAL.0 as i32, w!("Segoe UI Symbol"));
 
@@ -1144,5 +1174,37 @@ mod tests {
             out.extend_from_slice(&[ch(p), ch(p >> 8), ch(p >> 16), 255]);
         }
         std::fs::write(path, out).expect("write bmp");
+    }
+
+    /// Writes the overlay as a BMP (composited over a dark grey) to `VRS_OVERLAY_DUMP`, for a
+    /// visual check without showing a window: `cargo test dump_overlay_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn dump_overlay_preview() {
+        let Ok(path) = std::env::var("VRS_OVERLAY_DUMP") else {
+            return;
+        };
+        let f = render_frame(&sample(), 28).expect("frame");
+        let (w, h) = (f.w as usize, f.h as usize);
+        let mut bmp = Vec::with_capacity(54 + w * h * 4);
+        let size = (54 + w * h * 4) as u32;
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&size.to_le_bytes());
+        bmp.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+        bmp.extend_from_slice(&(w as i32).to_le_bytes());
+        bmp.extend_from_slice(&(h as i32).to_le_bytes());
+        bmp.extend_from_slice(&[1, 0, 32, 0, 0, 0, 0, 0]);
+        bmp.extend_from_slice(&((w * h * 4) as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0; 16]);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let p = f.px[y * w + x];
+                let a = (p >> 24) as f32 / 255.0;
+                let bg = 60.0 * (1.0 - a);
+                let ch = |shift: u32| ((((p >> shift) & 0xff) as f32) + bg).min(255.0) as u8;
+                bmp.extend_from_slice(&[ch(0), ch(8), ch(16), 255]);
+            }
+        }
+        std::fs::write(path, bmp).expect("write bmp");
     }
 }

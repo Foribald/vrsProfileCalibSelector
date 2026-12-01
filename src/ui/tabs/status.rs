@@ -1,62 +1,83 @@
-//! Status tab: what is active on the wheel base now, and one-click switching.
+//! Status tab: what is active on the wheel base now, as selectable cards (click to switch).
 
-use eframe::egui;
-use eframe::egui::{RichText, Ui};
+use eframe::egui::{self, Ui, Vec2};
 
-use super::{good_color, page_header, warn_label};
+use super::page_header;
 use crate::{
     core::types::{ProfileList, UiCommand},
-    ui::SettingsApp,
+    ui::{
+        SettingsApp,
+        theme::{self, color},
+    },
 };
 
-/// What a click in one of the two lists asks for.
+/// What a click on a card asks for.
 enum Switch {
     Profile(String),
     Calibration(String),
 }
+
+const CARD: Vec2 = Vec2::new(220.0, 100.0);
 
 impl SettingsApp {
     pub(in crate::ui) fn status_tab(&mut self, ui: &mut Ui) {
         page_header(
             ui,
             "Status",
-            "What is active on the wheel base right now. Click a profile or a calibration to \
-             switch to it.",
+            "What is active on the wheel base right now. Click a card to switch to it.",
         );
 
         let connected = self.shared.vrs_connected;
         ui.horizontal(|ui| {
-            if connected {
-                let good = good_color(ui);
-                ui.label(RichText::new("\u{25CF} Wheel base connected").color(good));
-            } else {
-                warn_label(ui, "\u{25CB} Wheel base not connected");
-            }
-            if ui.button("Refresh").clicked() {
+            theme::status_badge(
+                ui,
+                connected,
+                if connected {
+                    "Wheel Base Connected"
+                } else {
+                    "Wheel Base Offline"
+                },
+            );
+            if theme::secondary_button(ui, "Refresh").clicked() {
                 self.send(UiCommand::RefreshLists);
             }
             if self.paused {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Buttons and auto rules are paused (switching here still works)",
+                ui.label(
+                    egui::RichText::new("Switching paused: wheel buttons and auto rules are off")
+                        .font(theme::body_sm())
+                        .color(color::WARNING),
                 );
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(16.0);
 
         let profiles = self.shared.profiles.clone();
         let calibrations = self.shared.calibration_profiles.clone();
         let mut switch: Option<Switch> = None;
 
-        ui.columns(2, |cols| {
-            if let Some(name) = status_column(&mut cols[0], "Profile", profiles.as_ref(), connected)
+        theme::card(ui, |ui| {
+            theme::section(
+                ui,
+                "Wheelbase Profiles",
+                "Stored on the wheel base. The profile button cycles through the ones in your list.",
+            );
+            if let Some(name) =
+                card_grid(ui, profiles.as_ref(), &self.draft.profile_list, connected)
             {
                 switch = Some(Switch::Profile(name));
             }
-            if let Some(name) = status_column(
-                &mut cols[1],
-                "Calibration",
+        });
+        ui.add_space(16.0);
+        theme::card(ui, |ui| {
+            theme::section(
+                ui,
+                "Calibrations",
+                "Calibration profiles stored on the wheel base (steering center per rim).",
+            );
+            if let Some(name) = card_grid(
+                ui,
                 calibrations.as_ref(),
+                &self.draft.calibration_list,
                 connected,
             ) {
                 switch = Some(Switch::Calibration(name));
@@ -81,53 +102,48 @@ impl SettingsApp {
     }
 }
 
-/// One column: the active entry in large type, then every entry as a clickable line.
-/// Returns the entry the user clicked (never the active one).
-fn status_column(
+/// One card per entry; returns the entry the user clicked (never the active one).
+fn card_grid(
     ui: &mut Ui,
-    title: &str,
     list: Option<&ProfileList>,
+    cycle: &[String],
     connected: bool,
 ) -> Option<String> {
-    ui.strong(title);
-    let active = list.and_then(|l| l.current_name());
-    ui.label(
-        RichText::new(active.unwrap_or("\u{2014}"))
-            .size(24.0)
-            .strong(),
-    );
-    ui.add_space(8.0);
-
     let Some(list) = list else {
-        ui.weak(if connected {
+        ui.label(theme::muted(if connected {
             "Waiting for the wheel base..."
         } else {
-            "Not available while the wheel base is not connected."
-        });
+            "Not available while the wheel base is offline."
+        }));
         return None;
     };
     if list.names.is_empty() {
-        ui.weak("None stored on the wheel base.");
+        ui.label(theme::muted("None stored on the wheel base."));
         return None;
     }
+    let active = list.current_name();
     let mut clicked = None;
-    for name in &list.names {
-        let is_active = active == Some(name.as_str());
-        let text = if is_active {
-            RichText::new(format!("\u{25B6} {name}")).strong()
-        } else {
-            RichText::new(format!("   {name}"))
-        };
-        let response = ui
-            .add_enabled(connected, egui::Button::selectable(is_active, text))
-            .on_hover_text(if is_active {
-                "Active now"
-            } else {
-                "Click to switch to it"
-            });
-        if response.clicked() && !is_active {
-            clicked = Some(name.clone());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(16.0, 16.0);
+        for name in &list.names {
+            let is_active = active == Some(name.as_str());
+            let footer = match cycle.iter().position(|n| n == name) {
+                Some(i) => (format!("#{}", i + 1), color::TEAL),
+                None => ("\u{2014}".to_string(), color::OUTLINE),
+            };
+            let response = theme::choice_card(
+                ui,
+                CARD,
+                name,
+                is_active,
+                "Button cycle",
+                (&footer.0, footer.1),
+                connected,
+            );
+            if response.clicked() && !is_active {
+                clicked = Some(name.clone());
+            }
         }
-    }
+    });
     clicked
 }

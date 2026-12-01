@@ -3,7 +3,7 @@
 use eframe::egui;
 use eframe::egui::{RichText, Ui};
 
-use super::{good_color, page_header, warn_label};
+use super::{page_header, warn_label};
 use crate::{
     core::types::UiCommand,
     ui::{SettingsApp, logic},
@@ -62,88 +62,90 @@ impl SettingsApp {
             "All profiles stored on the wheel base. Tick the ones the profile button should cycle \
              through and put them in the order you want.",
         );
-
-        ui.horizontal(|ui| {
-            if ui.button("Refresh from wheel base").clicked() {
-                self.send(UiCommand::RefreshLists);
-            }
-            if !self.shared.vrs_connected {
-                warn_label(ui, "Wheel base not connected");
-            }
-        });
-        ui.add_space(6.0);
-
-        let reported = self.shared.profiles.clone();
-        // Without a device list nothing can be called "missing".
-        let available: Vec<String> = match &reported {
-            Some(p) => p.names.clone(),
-            None => self.draft.profile_list.clone(),
-        };
-        if reported.is_none() {
-            ui.label("The wheel base has not reported its profiles yet. The saved list is shown.");
-        }
-        let active = reported
-            .as_ref()
-            .and_then(|p| p.current_name())
-            .map(str::to_string);
-        let rows = logic::list_rows(&self.draft.profile_list, &available);
-        let len = self.draft.profile_list.len();
-        let mut op: Option<ListOp> = None;
-        let mut apply: Option<String> = None;
-
-        egui::Grid::new("profiles_grid")
-            .striped(true)
-            .num_columns(5)
-            .spacing([14.0, 6.0])
-            .show(ui, |ui| {
-                for h in ["Use", "Order", "Profile", "", ""] {
-                    ui.strong(h);
+        crate::ui::theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Refresh from wheel base").clicked() {
+                    self.send(UiCommand::RefreshLists);
                 }
-                ui.end_row();
-                for row in &rows {
-                    let mut ticked = row.ticked;
-                    if ui.checkbox(&mut ticked, "").changed() {
-                        op = Some(ListOp::Tick(row.name.clone(), ticked));
-                    }
-                    order_buttons(ui, row.list_index, len, &mut op);
-                    if row.missing {
-                        ui.label(RichText::new(&row.name).strikethrough());
-                    } else if row.ticked {
-                        ui.strong(&row.name);
-                    } else {
-                        ui.label(&row.name);
-                    }
-                    ui.horizontal(|ui| {
-                        if row.missing {
-                            warn_label(ui, "\u{26A0} no longer on the wheel base (skipped)");
-                        } else if active.as_deref() == Some(row.name.as_str()) {
-                            let good = good_color(ui);
-                            ui.label(RichText::new("\u{2022} active").color(good));
-                        }
-                    });
-                    if !row.missing
-                        && ui
-                            .add_enabled(
-                                self.shared.vrs_connected,
-                                egui::Button::new("Apply now").small(),
-                            )
-                            .clicked()
-                    {
-                        apply = Some(row.name.clone());
-                    }
-                    ui.end_row();
+                if !self.shared.vrs_connected {
+                    warn_label(ui, "Wheel base not connected");
                 }
             });
-        if rows.is_empty() {
-            ui.label("No profiles to show.");
-        }
-        if let Some(op) = op {
-            apply_list_op(&mut self.draft.profile_list, op);
-        }
-        if let Some(name) = apply {
-            self.send(UiCommand::ApplyProfileNow(name.clone()));
-            self.info(format!("Applying profile '{name}'..."));
-        }
+            ui.add_space(6.0);
+
+            let reported = self.shared.profiles.clone();
+            // Without a device list nothing can be called "missing".
+            let available: Vec<String> = match &reported {
+                Some(p) => p.names.clone(),
+                None => self.draft.profile_list.clone(),
+            };
+            if reported.is_none() {
+                ui.label(
+                    "The wheel base has not reported its profiles yet. The saved list is shown.",
+                );
+            }
+            let active = reported
+                .as_ref()
+                .and_then(|p| p.current_name())
+                .map(str::to_string);
+            let rows = logic::list_rows(&self.draft.profile_list, &available);
+            let len = self.draft.profile_list.len();
+            let mut op: Option<ListOp> = None;
+            let mut apply: Option<String> = None;
+
+            egui::Grid::new("profiles_grid")
+                .striped(true)
+                .num_columns(5)
+                .spacing([14.0, 6.0])
+                .show(ui, |ui| {
+                    for h in ["Use", "Order", "Profile", "", ""] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for row in &rows {
+                        let mut ticked = row.ticked;
+                        if ui.checkbox(&mut ticked, "").changed() {
+                            op = Some(ListOp::Tick(row.name.clone(), ticked));
+                        }
+                        order_buttons(ui, row.list_index, len, &mut op);
+                        if row.missing {
+                            ui.label(RichText::new(&row.name).strikethrough());
+                        } else if row.ticked {
+                            ui.strong(&row.name);
+                        } else {
+                            ui.label(&row.name);
+                        }
+                        ui.horizontal(|ui| {
+                            if row.missing {
+                                warn_label(ui, "\u{26A0} no longer on the wheel base (skipped)");
+                            } else if active.as_deref() == Some(row.name.as_str()) {
+                                crate::ui::theme::active_pill(ui);
+                            }
+                        });
+                        if !row.missing
+                            && ui
+                                .add_enabled(
+                                    self.shared.vrs_connected,
+                                    egui::Button::new("Apply now").small(),
+                                )
+                                .clicked()
+                        {
+                            apply = Some(row.name.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            if rows.is_empty() {
+                ui.label("No profiles to show.");
+            }
+            if let Some(op) = op {
+                apply_list_op(&mut self.draft.profile_list, op);
+            }
+            if let Some(name) = apply {
+                self.send(UiCommand::ApplyProfileNow(name.clone()));
+                self.info(format!("Applying profile '{name}'..."));
+            }
+        });
     }
 
     pub(in crate::ui) fn calibrations_tab(&mut self, ui: &mut Ui) {
@@ -155,100 +157,100 @@ impl SettingsApp {
              the ones the calibration button should cycle through and put them in the order you \
              want.",
         );
+        crate::ui::theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Refresh from wheel base").clicked() {
+                    self.send(UiCommand::RefreshLists);
+                }
+                if !self.shared.vrs_connected {
+                    warn_label(ui, "Wheel base not connected");
+                }
+            });
+            ui.add_space(6.0);
 
-        ui.horizontal(|ui| {
-            if ui.button("Refresh from wheel base").clicked() {
-                self.send(UiCommand::RefreshLists);
+            let reported = self.shared.calibration_profiles.clone();
+            if let Some(list) = &reported {
+                // Every calibration profile on the device is a calibration (same name), so the
+                // auto-calibration rules and the engine can refer to it.
+                logic::sync_calibrations(&mut self.draft, &list.names);
             }
-            if !self.shared.vrs_connected {
-                warn_label(ui, "Wheel base not connected");
-            }
-        });
-        ui.add_space(6.0);
-
-        let reported = self.shared.calibration_profiles.clone();
-        if let Some(list) = &reported {
-            // Every calibration profile on the device is a calibration (same name), so the
-            // auto-calibration rules and the engine can refer to it.
-            logic::sync_calibrations(&mut self.draft, &list.names);
-        }
-        // Without a device list nothing can be called "missing".
-        let available: Vec<String> = match &reported {
-            Some(p) => p.names.clone(),
-            None => self.draft.calibration_list.clone(),
-        };
-        if reported.is_none() {
-            ui.label(
+            // Without a device list nothing can be called "missing".
+            let available: Vec<String> = match &reported {
+                Some(p) => p.names.clone(),
+                None => self.draft.calibration_list.clone(),
+            };
+            if reported.is_none() {
+                ui.label(
                 "The wheel base has not reported its calibration profiles yet. The saved list is \
                  shown.",
             );
-        }
-        let active = reported
-            .as_ref()
-            .and_then(|p| p.current_name())
-            .map(str::to_string);
-        let rows = logic::list_rows(&self.draft.calibration_list, &available);
-        let len = self.draft.calibration_list.len();
-        let mut op: Option<ListOp> = None;
-        let mut apply: Option<String> = None;
+            }
+            let active = reported
+                .as_ref()
+                .and_then(|p| p.current_name())
+                .map(str::to_string);
+            let rows = logic::list_rows(&self.draft.calibration_list, &available);
+            let len = self.draft.calibration_list.len();
+            let mut op: Option<ListOp> = None;
+            let mut apply: Option<String> = None;
 
-        egui::Grid::new("calibrations_grid")
-            .striped(true)
-            .num_columns(5)
-            .spacing([14.0, 6.0])
-            .show(ui, |ui| {
-                for h in ["Use", "Order", "Calibration profile", "", ""] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for row in &rows {
-                    let mut ticked = row.ticked;
-                    if ui.checkbox(&mut ticked, "").changed() {
-                        op = Some(ListOp::Tick(row.name.clone(), ticked));
-                    }
-                    order_buttons(ui, row.list_index, len, &mut op);
-                    if row.missing {
-                        ui.label(RichText::new(&row.name).strikethrough());
-                    } else if row.ticked {
-                        ui.strong(&row.name);
-                    } else {
-                        ui.label(&row.name);
-                    }
-                    ui.horizontal(|ui| {
-                        if row.missing {
-                            warn_label(ui, "\u{26A0} no longer on the wheel base (skipped)");
-                        } else if active.as_deref() == Some(row.name.as_str()) {
-                            let good = good_color(ui);
-                            ui.label(RichText::new("\u{2022} active").color(good));
-                        }
-                    });
-                    if !row.missing
-                        && ui
-                            .add_enabled(
-                                self.shared.vrs_connected,
-                                egui::Button::new("Apply now").small(),
-                            )
-                            .on_hover_text("Select this calibration profile on the wheel base")
-                            .clicked()
-                    {
-                        apply = Some(row.name.clone());
+            egui::Grid::new("calibrations_grid")
+                .striped(true)
+                .num_columns(5)
+                .spacing([14.0, 6.0])
+                .show(ui, |ui| {
+                    for h in ["Use", "Order", "Calibration profile", "", ""] {
+                        ui.strong(h);
                     }
                     ui.end_row();
-                }
-            });
-        if rows.is_empty() {
-            ui.label("No calibration profiles to show.");
-        }
-        if let Some(op) = op {
-            apply_list_op(&mut self.draft.calibration_list, op);
-        }
-        if let Some(name) = apply {
-            self.send(UiCommand::ApplyCalibrationNow {
-                calibration_profile: name.clone(),
-                name: name.clone(),
-            });
-            self.info(format!("Applying calibration '{name}'..."));
-        }
+                    for row in &rows {
+                        let mut ticked = row.ticked;
+                        if ui.checkbox(&mut ticked, "").changed() {
+                            op = Some(ListOp::Tick(row.name.clone(), ticked));
+                        }
+                        order_buttons(ui, row.list_index, len, &mut op);
+                        if row.missing {
+                            ui.label(RichText::new(&row.name).strikethrough());
+                        } else if row.ticked {
+                            ui.strong(&row.name);
+                        } else {
+                            ui.label(&row.name);
+                        }
+                        ui.horizontal(|ui| {
+                            if row.missing {
+                                warn_label(ui, "\u{26A0} no longer on the wheel base (skipped)");
+                            } else if active.as_deref() == Some(row.name.as_str()) {
+                                crate::ui::theme::active_pill(ui);
+                            }
+                        });
+                        if !row.missing
+                            && ui
+                                .add_enabled(
+                                    self.shared.vrs_connected,
+                                    egui::Button::new("Apply now").small(),
+                                )
+                                .on_hover_text("Select this calibration profile on the wheel base")
+                                .clicked()
+                        {
+                            apply = Some(row.name.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            if rows.is_empty() {
+                ui.label("No calibration profiles to show.");
+            }
+            if let Some(op) = op {
+                apply_list_op(&mut self.draft.calibration_list, op);
+            }
+            if let Some(name) = apply {
+                self.send(UiCommand::ApplyCalibrationNow {
+                    calibration_profile: name.clone(),
+                    name: name.clone(),
+                });
+                self.info(format!("Applying calibration '{name}'..."));
+            }
+        });
     }
 }
 

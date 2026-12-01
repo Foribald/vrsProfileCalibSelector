@@ -20,6 +20,7 @@ mod demo;
 mod io;
 pub mod logic;
 mod tabs;
+pub mod theme;
 pub mod tray;
 
 use eframe::egui;
@@ -188,6 +189,10 @@ struct SettingsApp {
 
     capture_job: Option<CaptureJob>,
     capture_note: Option<String>,
+    /// The app icon as a texture, for the rail's brand header.
+    brand: Option<egui::TextureHandle>,
+    /// Height of the rail's hardware card in the last frame (it is pushed to the bottom).
+    rail_card_h: f32,
 
     io: io::IoState,
 
@@ -208,7 +213,11 @@ impl SettingsApp {
             draft: initial.clone(),
             published: initial,
             gate: PublishGate::new(Duration::from_millis(400)),
-            tab: Tab::Status,
+            // Demo/screenshot hook: start on a given page (e.g. VRS_UI_DEMO_TAB=calibrations).
+            tab: std::env::var("VRS_UI_DEMO_TAB")
+                .ok()
+                .and_then(|t| Tab::from_name(&t))
+                .unwrap_or(Tab::Status),
             last_shared_paused: shared.paused,
             shared,
             tray,
@@ -220,6 +229,8 @@ impl SettingsApp {
             save_error: None,
             capture_job: None,
             capture_note: None,
+            brand: None,
+            rail_card_h: 170.0,
             io: io::IoState::default(),
             exe_buffers: HashMap::new(),
             new_game_name: String::new(),
@@ -489,46 +500,230 @@ impl SettingsApp {
     // ---- drawing
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        use theme::color::*;
         let ctx = ui.ctx().clone();
         let problems = logic::validation_problems(&self.draft);
 
-        egui::Panel::left("tabs")
+        egui::Panel::left("rail")
             .resizable(false)
-            .exact_size(150.0)
+            .exact_size(288.0)
+            .frame(egui::Frame::new().fill(SURFACE).inner_margin(egui::Margin {
+                left: 16,
+                right: 0,
+                top: 16,
+                bottom: 16,
+            }))
+            .show(ui, |ui| self.rail(ui, &ctx));
+
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(egui::Margin::symmetric(24, 8)),
+            )
             .show(ui, |ui| {
-                ui.add_space(6.0);
-                for tab in Tab::ALL {
-                    ui.selectable_value(&mut self.tab, tab, tab.title());
-                }
+                self.status_bar(ui, &problems);
             });
 
-        egui::Panel::bottom("status").show(ui, |ui| {
-            self.status_bar(ui, &problems);
-        });
-
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            if !problems.is_empty() {
-                let color = ui.visuals().error_fg_color;
-                ui.group(|ui| {
-                    ui.colored_label(
-                        color,
-                        "These settings are invalid and will not be saved until fixed:",
-                    );
-                    for p in &problems {
-                        ui.colored_label(color, format!("  - {p}"));
-                    }
-                });
-                ui.add_space(6.0);
-            }
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    self.tab_contents(ui, &ctx);
-                });
-        });
+        egui::CentralPanel::default_margins()
+            .frame(egui::Frame::new().fill(SURFACE).inner_margin(egui::Margin {
+                left: 24,
+                right: 24,
+                top: 20,
+                bottom: 8,
+            }))
+            .show(ui, |ui| {
+                if !problems.is_empty() {
+                    egui::Frame::new()
+                        .fill(ERROR_CONTAINER.gamma_multiply(0.25))
+                        .stroke(egui::Stroke::new(1.0, ERROR.gamma_multiply(0.4)))
+                        .corner_radius(12)
+                        .inner_margin(12)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.colored_label(
+                                ERROR,
+                                "These settings are invalid and will not be saved until fixed:",
+                            );
+                            for p in &problems {
+                                ui.colored_label(ERROR, format!("  - {p}"));
+                            }
+                        });
+                    ui.add_space(12.0);
+                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        self.tab_contents(ui, &ctx);
+                        ui.add_space(16.0);
+                    });
+            });
 
         self.import_dialog(&ctx);
+    }
+
+    /// The rounded left rail: brand, the crimson highlight action, pill navigation, and the
+    /// hardware status card at the bottom.
+    fn rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use egui::RichText;
+        use theme::color::*;
+        let connected = self.shared.vrs_connected;
+        egui::Frame::new()
+            .fill(SURFACE_LOW)
+            .corner_radius(24)
+            .stroke(egui::Stroke::new(1.0, OUTLINE_VARIANT.gamma_multiply(0.3)))
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(ui.available_height());
+
+                // Brand header with the hardware status dot.
+                ui.horizontal(|ui| {
+                    let texture = self.brand.get_or_insert_with(|| {
+                        let (rgba, w, h) = tray::app_icon(64);
+                        ctx.load_texture(
+                            "brand",
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [w as usize, h as usize],
+                                &rgba,
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
+                    ui.add(
+                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(texture))
+                            .fit_to_exact_size(egui::vec2(36.0, 36.0))
+                            .corner_radius(18),
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            RichText::new("VRS")
+                                .font(theme::title_lg())
+                                .color(ON_SURFACE),
+                        );
+                        ui.label(theme::muted("DirectForce Pro"));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::dot(ui, if connected { TEAL } else { ERROR }, 5.0);
+                    });
+                });
+                ui.add_space(16.0);
+
+                // Highlight action.
+                let label = if self.paused {
+                    format!("{}  Resume Switching", theme::icon::PLAY)
+                } else {
+                    format!("{}  Pause Switching", theme::icon::PAUSE)
+                };
+                let width = ui.available_width();
+                if theme::primary_button(ui, &label, width)
+                    .on_hover_text("Pause or resume the wheel buttons and the auto rules")
+                    .clicked()
+                {
+                    self.set_paused(!self.paused);
+                }
+                ui.add_space(16.0);
+
+                // Pill navigation.
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for tab in Tab::ALL {
+                    let count = match tab {
+                        Tab::Profiles => self.draft.profile_list.len(),
+                        Tab::Calibrations => self.draft.calibration_list.len(),
+                        Tab::Buttons => self.draft.bindings.len(),
+                        _ => 0,
+                    };
+                    let badge = (count > 0).then(|| count.to_string());
+                    if theme::nav_item(ui, self.tab == tab, tab.icon(), tab.title(), badge)
+                        .clicked()
+                    {
+                        self.tab = tab;
+                    }
+                }
+
+                // Hardware status card, pushed to the bottom of the rail.
+                let spare = ui.available_height() - self.rail_card_h;
+                if spare > 0.0 {
+                    ui.add_space(spare);
+                }
+                {
+                    let card = egui::Frame::new()
+                        .fill(SURFACE_CONTAINER)
+                        .corner_radius(16)
+                        .stroke(egui::Stroke::new(1.0, OUTLINE_VARIANT.gamma_multiply(0.3)))
+                        .inner_margin(16)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                theme::status_badge(
+                                    ui,
+                                    connected,
+                                    if connected {
+                                        "Wheel Base Connected"
+                                    } else {
+                                        "Wheel Base Offline"
+                                    },
+                                );
+                                let dash = "\u{2014}".to_string();
+                                let profile = self
+                                    .shared
+                                    .profiles
+                                    .as_ref()
+                                    .and_then(|p| p.current_name().map(str::to_string))
+                                    .unwrap_or_else(|| dash.clone());
+                                let calibration = self
+                                    .shared
+                                    .calibration_profiles
+                                    .as_ref()
+                                    .and_then(|p| p.current_name().map(str::to_string))
+                                    .unwrap_or_else(|| dash.clone());
+                                theme::kv_row(
+                                    ui,
+                                    "Profile",
+                                    theme::mono(profile).color(ON_SURFACE),
+                                );
+                                theme::kv_row(
+                                    ui,
+                                    "Calibration",
+                                    theme::mono(calibration).color(ON_SURFACE),
+                                );
+                                theme::kv_row(
+                                    ui,
+                                    "Profile Button",
+                                    theme::mono(self.binding_text(
+                                        crate::core::settings::BindingAction::Profile,
+                                    ))
+                                    .color(PRIMARY),
+                                );
+                                theme::kv_row(
+                                    ui,
+                                    "Calibration Button",
+                                    theme::mono(self.binding_text(
+                                        crate::core::settings::BindingAction::Calibration,
+                                    ))
+                                    .color(PRIMARY),
+                                );
+                            });
+                        });
+                    let height = card.response.rect.height();
+                    if (height - self.rail_card_h).abs() > 0.5 {
+                        self.rail_card_h = height;
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+    }
+
+    /// `BTN 7`, `F9` or `Unbound` for the first binding of `action`.
+    fn binding_text(&self, action: crate::core::settings::BindingAction) -> String {
+        match self.draft.bindings.iter().find(|b| b.action == action) {
+            Some(b) if b.device.is_keyboard() => crate::input::keyboard::key_name(b.button),
+            Some(b) => format!("BTN {}", b.button),
+            None => "Unbound".to_string(),
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui, problems: &[String]) {
@@ -656,8 +851,8 @@ fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOu
     let (rgba, w, h) = tray::app_icon(64);
     let viewport = egui::ViewportBuilder::default()
         .with_title("VRS Profile & Calibration Selector")
-        .with_inner_size([940.0, 660.0])
-        .with_min_inner_size([780.0, 520.0])
+        .with_inner_size([1200.0, 860.0])
+        .with_min_inner_size([1020.0, 780.0])
         .with_icon(egui::IconData {
             rgba,
             width: w,
@@ -675,6 +870,7 @@ fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOu
         "VrsProfileCalibSelector",
         options,
         Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
             *WINDOW_CTX.lock().unwrap_or_else(|p| p.into_inner()) = Some(cc.egui_ctx.clone());
             Ok(Box::new(SettingsApp::new(ctx, tray, app_outcome)))
         }),

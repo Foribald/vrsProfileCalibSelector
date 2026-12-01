@@ -18,6 +18,11 @@ keyboard key) while you drive, without alt-tabbing.
   window's graphics are released while it is closed, so the app idles in the tray at a few MB of
   RAM and well under 1% of one CPU core.
 
+The look follows the VRS DirectForce design system (`docs/vrs_directforce_design_system.md`):
+dark carbon surfaces, racing crimson for the active item and primary actions, telemetry teal for
+connected hardware. Bundled fonts: Afacad Flux, Instrument Sans, Source Code Pro (SIL Open Font
+License) and a subset of Material Symbols (Apache 2.0); licences in `assets/fonts/`.
+
 Built on what [vrs-profile-switcher](https://github.com/mariuskuzmin-ux/vrs-profile-switcher) found
 out about the VRS SDK.
 

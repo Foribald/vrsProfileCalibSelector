@@ -40,6 +40,34 @@ impl Tab {
         Tab::Overlay,
     ];
 
+    /// Match a page by its title, ignoring case and spaces (`autoprofile`, `Auto Profile`).
+    pub fn from_name(name: &str) -> Option<Tab> {
+        let wanted: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+        Tab::ALL.into_iter().find(|t| {
+            t.title()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .eq_ignore_ascii_case(&wanted)
+        })
+    }
+
+    /// Navigation icon (Material Symbols, outlined).
+    pub fn icon(self) -> &'static str {
+        use crate::ui::theme::icon;
+        match self {
+            Tab::Status => icon::SPEED,
+            Tab::General => icon::SETTINGS,
+            Tab::Devices => icon::USB,
+            Tab::Buttons => icon::GAMEPAD,
+            Tab::Profiles => icon::TUNE,
+            Tab::Calibrations => icon::EXPLORE,
+            Tab::AutoProfile => icon::SPORTS_SCORE,
+            Tab::AutoCalibration => icon::AUTORENEW,
+            Tab::Overlay => icon::LAYERS,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Tab::Status => "Status",
@@ -73,16 +101,13 @@ impl SettingsApp {
 
 // ------------------------------------------------------------------------------ shared widgets
 
-pub(super) fn warn_color(ui: &Ui) -> Color32 {
-    ui.visuals().warn_fg_color
+pub(super) fn warn_color(_ui: &Ui) -> Color32 {
+    crate::ui::theme::color::WARNING
 }
 
-pub(super) fn good_color(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(110, 200, 120)
-    } else {
-        Color32::from_rgb(30, 130, 50)
-    }
+/// Telemetry teal: connected, active, confirmed.
+pub(super) fn good_color(_ui: &Ui) -> Color32 {
+    crate::ui::theme::color::TEAL
 }
 
 pub(super) fn warn_label(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
@@ -95,13 +120,9 @@ pub(super) fn error_label(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).color(color));
 }
 
-/// A section title with a short explanation below it.
+/// Page title with a short explanation below it (design system display + body).
 pub(super) fn page_header(ui: &mut Ui, title: &str, blurb: &str) {
-    ui.heading(title);
-    if !blurb.is_empty() {
-        ui.label(RichText::new(blurb).weak());
-    }
-    ui.add_space(8.0);
+    crate::ui::theme::page_header(ui, title, blurb);
 }
 
 /// Pick one of `options` (strings). The current value is always shown, flagged when it is not
