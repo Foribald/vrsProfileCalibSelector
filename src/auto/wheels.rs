@@ -9,10 +9,7 @@
 //! Only wheels referenced by an enabled auto-calibration rule produce events (while the master
 //! switch is on); `track_all` (used by `--detect-demo`) reports every connected device.
 
-use super::{
-    debounce::{Change, Debouncer},
-    games::DEBOUNCE_POLLS,
-};
+use super::debounce::{Change, Debouncer};
 use crate::core::{
     settings::Settings,
     types::{DetectEvent, DeviceSignature},
@@ -51,23 +48,21 @@ pub fn wheels_to_track(
     out
 }
 
-/// Debounced wheel connect/disconnect detection over successive polls.
+/// Wheel connect/disconnect detection over successive checks.
 #[derive(Debug)]
 pub struct WheelWatcher {
     debouncer: Debouncer<DeviceSignature>,
 }
 
-impl Default for WheelWatcher {
-    fn default() -> Self {
+impl WheelWatcher {
+    /// Wheels already plugged in at the first check are reported at once; later changes count
+    /// after `confirmations` consecutive checks agree.
+    pub fn new(confirmations: u32) -> Self {
         Self {
-            // Wheels that are already plugged in at startup are reported at once; later
-            // changes are debounced like games.
-            debouncer: Debouncer::with_trusted_first_poll(DEBOUNCE_POLLS),
+            debouncer: Debouncer::with_trusted_first_poll(confirmations),
         }
     }
-}
 
-impl WheelWatcher {
     /// One poll. `Disconnected` events come before `Connected` ones (a rim swap is then seen as
     /// out-then-in), and connects follow rule priority.
     pub fn poll(
@@ -139,7 +134,7 @@ mod tests {
     fn wheel_already_plugged_in_at_startup_is_reported_at_once() {
         let a = sig(0x1FC9, 0x8253);
         let s = settings_with(&[(true, a.clone())]);
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         assert_eq!(
             poll(&mut w, &s, std::slice::from_ref(&a)),
             vec![DetectEvent::WheelConnected(a.clone())]
@@ -151,7 +146,7 @@ mod tests {
     fn later_connect_and_disconnect_are_debounced() {
         let a = sig(0x1FC9, 0x8253);
         let s = settings_with(&[(true, a.clone())]);
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         assert!(poll(&mut w, &s, &[]).is_empty());
         assert!(poll(&mut w, &s, std::slice::from_ref(&a)).is_empty());
         assert_eq!(
@@ -170,7 +165,7 @@ mod tests {
         let a = sig(0x1FC9, 0x8253);
         let b = sig(0x044F, 0xB65E);
         let s = settings_with(&[(true, a.clone()), (false, b.clone())]);
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         let connected = [a.clone(), b, sig(0x0001, 0x0002)];
         assert_eq!(
             poll(&mut w, &s, &connected),
@@ -183,7 +178,7 @@ mod tests {
         let a = sig(0x1FC9, 0x8253);
         let mut s = settings_with(&[(true, a.clone())]);
         s.auto_calibration.enabled = false;
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         assert!(poll(&mut w, &s, std::slice::from_ref(&a)).is_empty());
     }
 
@@ -193,7 +188,7 @@ mod tests {
         let b = sig(0x044F, 0xB65E);
         // Rule order b, a; connection order a, b.
         let s = settings_with(&[(true, b.clone()), (true, a.clone())]);
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         assert_eq!(
             poll(&mut w, &s, &[a.clone(), b.clone()]),
             vec![
@@ -208,7 +203,7 @@ mod tests {
         let a = sig(0x1FC9, 0x8253);
         let b = sig(0x044F, 0xB65E);
         let s = settings_with(&[(true, a.clone()), (true, b.clone())]);
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         poll(&mut w, &s, std::slice::from_ref(&a));
         assert!(poll(&mut w, &s, std::slice::from_ref(&b)).is_empty());
         assert_eq!(
@@ -225,7 +220,7 @@ mod tests {
         let rule = sig(0x1FC9, 0x8253);
         let real = sig(0x1FC9, 0x8253).with_name("Ascher F28-SC");
         let s = settings_with(&[(true, rule)]);
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         assert_eq!(
             poll(&mut w, &s, std::slice::from_ref(&real)),
             vec![DetectEvent::WheelConnected(real)]
@@ -237,7 +232,7 @@ mod tests {
         let a = sig(1, 2);
         let b = sig(3, 4);
         let s = Settings::default();
-        let mut w = WheelWatcher::default();
+        let mut w = WheelWatcher::new(2);
         let ev = w.poll(&s, &[a.clone(), b.clone()], test_find, true);
         assert_eq!(
             ev,

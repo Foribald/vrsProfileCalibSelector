@@ -4,8 +4,9 @@
 //!
 //! ```text
 //! main ─ UI + tray ──────────────┐
-//! input  (WinMM buttons)  ───────┤
+//! input  (raw input)      ───────┤
 //! detect (games, wheels)  ───────┤                        ┌─> overlay (Win32 window)
+//!   (on foreground change, game exit, plug/unplug, settings change; never on a timer)
 //! vrs-bridge (worker replies) ───┼─> engine ─────────────┤
 //!   (the engine times its own 100 ms ticks, only while the overlay shows something)
 //!                          ───────┤                        └─> vrs-worker (SDK owner)
@@ -168,6 +169,7 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
     let _ = vrs_tx.send(VrsCmd::Shutdown);
     let _ = overlay_tx.send(OverlayCmd::Shutdown);
     input::stop_input_thread();
+    auto::stop_detect_thread();
     drop(events_tx);
     for (name, handle) in [
         ("engine", engine_join),
@@ -176,12 +178,10 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
         ("input", input_join),
         ("vrs-bridge", bridge_join),
         ("discovery", discovery_join),
+        ("detect", detect_join),
     ] {
         join_with_timeout(name, handle, JOIN_TIMEOUT);
     }
-    // The detect thread only notices a closed channel when it has something to send, so it is
-    // left to die with the process.
-    drop(detect_join);
     drop(instance);
     ui_result
 }

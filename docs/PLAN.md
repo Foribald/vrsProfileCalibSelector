@@ -100,8 +100,11 @@ Open --list becomes empty / device lost--> cancel ; -> Idle
 - Rule table: `{ enabled, game_id, profile_name }`. The master switch is "Auto profile: on/off".
 - When a game starts, apply its profile once. While the game runs, a manual button selection wins
   and auto does not re-apply. When the game exits, nothing changes: no revert (decided).
-- Poll every 2 s with a ToolHelp32 process snapshot. A game must be seen twice in a row
-  (debounce) before it counts as started.
+- Event-driven, no polling and no admin rights: a ToolHelp32 process snapshot is taken when a
+  window takes the foreground (`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`; a starting game shows its
+  window), and the running game's process handle is waited on to see it exit. Nothing is hooked or
+  scanned while auto profile is off or has no enabled rule. A game seen only through the iRacing
+  shared memory (no process to wait on) is re-checked every 5 s while it runs.
 
 ### 3.5 Auto calibration (per detected wheel)
 
@@ -112,7 +115,8 @@ Open --list becomes empty / device lost--> cancel ; -> Idle
   "Auto calibration: on/off".
 - When a configured wheel connects (or is already connected at startup), apply its calibration.
   If several configured wheels are present, the first rule in table order wins.
-- Device presence is polled every 2 s, with debounce like games.
+- Device presence follows the raw-input thread's plug/unplug messages (no polling); nothing is
+  checked while auto calibration is off or has no enabled rule.
 
 ### 3.6 Device signatures & discovery
 
@@ -205,7 +209,7 @@ elevated and this app does not. Function keys and the numeric keypad are good ch
       ├─ input thread ─── WinMM polling 20 ms → InputEvent::ButtonDown{device_sig, button}
       ├─ vrs thread ───── sole owner of the SDK (assume not thread-safe); init/retry; caches lists
       ├─ overlay thread ─ raw Win32 layered window + message loop; OverlayCmd via channel + PostMessage wake
-      └─ detect thread ── process snapshot + HID presence every 2 s → DetectEvent
+      └─ detect thread ── on foreground change / game exit / plug-unplug / settings → DetectEvent
 ```
 
 Channels: `crossbeam-channel`. Every hardware boundary is a trait, so the engine and UI run with

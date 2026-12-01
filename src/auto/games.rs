@@ -1,5 +1,6 @@
-//! Game detection: ToolHelp32 process snapshot, case-insensitive exe match, a game must be seen
-//! twice in a row before it counts as started (and absent twice before it counts as stopped).
+//! Game detection: ToolHelp32 process snapshot, case-insensitive exe match. The detect thread
+//! ([`super::watch`]) takes a snapshot only after an event (a window took the foreground, a game
+//! process ended, the settings changed), never on a timer.
 //! Optional extra iRacing signal: shared-memory map `Local\IRSDKMemMapFileName`.
 //! **Owner: Agent E.**
 
@@ -25,12 +26,17 @@ use crate::core::{
     types::DetectEvent,
 };
 
-/// Consecutive polls needed to confirm a start or a stop.
-pub const DEBOUNCE_POLLS: u32 = 2;
+/// One running process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    /// Lower-cased image name (`le mans ultimate.exe`).
+    pub name: String,
+    pub pid: u32,
+}
 
-/// Lower-cased image names of all running processes. `None` if the snapshot failed (callers
-/// must then skip the poll rather than treat it as "nothing is running").
-pub fn running_process_names() -> Option<HashSet<String>> {
+/// All running processes. `None` if the snapshot failed (callers must then skip the check
+/// rather than treat it as "nothing is running").
+pub fn running_processes() -> Option<Vec<Process>> {
     // SAFETY: plain ToolHelp32 calls. The snapshot handle is closed on every path after it was
     // created, and `entry.dwSize` is set before the first call as the API requires.
     unsafe {
@@ -41,7 +47,7 @@ pub fn running_process_names() -> Option<HashSet<String>> {
                 return None;
             }
         };
-        let mut names = HashSet::new();
+        let mut processes = Vec::new();
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
@@ -53,11 +59,14 @@ pub fn running_process_names() -> Option<HashSet<String>> {
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(entry.szExeFile.len());
-            names.insert(String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase());
+            processes.push(Process {
+                name: String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase(),
+                pid: entry.th32ProcessID,
+            });
             ok = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
-        Some(names)
+        Some(processes)
     }
 }
 
@@ -79,6 +88,13 @@ pub fn iracing_shared_memory_present() -> bool {
 /// built-in `iracing` game.
 pub fn real_extra_signal(game: &Game) -> bool {
     game.id == "iracing" && iracing_shared_memory_present()
+}
+
+/// Is `name` (a lower-cased image name) one of the game's `exe_names`?
+pub fn exe_matches(game: &Game, name: &str) -> bool {
+    game.exe_names
+        .iter()
+        .any(|exe| exe.trim().to_lowercase() == name)
 }
 
 /// Does any of the game's `exe_names` appear in `processes` (lower-cased image names)?
@@ -117,21 +133,20 @@ pub fn games_to_track(settings: &Settings, track_all: bool) -> Vec<&Game> {
         .collect()
 }
 
-/// Debounced game start/stop detection over successive polls.
+/// Game start/stop detection over successive checks.
 #[derive(Debug)]
 pub struct GameWatcher {
     debouncer: Debouncer<String>,
 }
 
-impl Default for GameWatcher {
-    fn default() -> Self {
+impl GameWatcher {
+    /// A start or stop counts after `confirmations` consecutive checks agree.
+    pub fn new(confirmations: u32) -> Self {
         Self {
-            debouncer: Debouncer::new(DEBOUNCE_POLLS),
+            debouncer: Debouncer::new(confirmations),
         }
     }
-}
 
-impl GameWatcher {
     /// One poll. A game that leaves the tracked set (deleted from settings, rule disabled, exe
     /// list edited so it no longer matches) simply stops being seen and is reported as stopped
     /// after two polls, like any other exit.
@@ -197,7 +212,7 @@ mod tests {
     #[test]
     fn started_after_two_polls_stopped_after_two_absences() {
         let games = builtin_games();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         assert!(poll(&mut w, &games, &LMU).is_empty());
         assert_eq!(poll(&mut w, &games, &LMU), vec![started("lmu")]);
         assert!(poll(&mut w, &games, &LMU).is_empty());
@@ -209,7 +224,7 @@ mod tests {
     #[test]
     fn flapping_process_never_counts_as_started() {
         let games = builtin_games();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         for i in 0..8 {
             let p: &[&str] = if i % 2 == 0 { &LMU } else { &[] };
             assert!(poll(&mut w, &games, p).is_empty());
@@ -219,7 +234,7 @@ mod tests {
     #[test]
     fn short_gap_while_running_is_not_a_stop() {
         let games = builtin_games();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         poll(&mut w, &games, &LMU);
         poll(&mut w, &games, &LMU);
         assert!(poll(&mut w, &games, &[]).is_empty());
@@ -230,7 +245,7 @@ mod tests {
     #[test]
     fn two_games_are_independent() {
         let games = builtin_games();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         let ir = ["iRacingSim64DX11.exe"];
         let both = ["iRacingSim64DX11.exe", "Le Mans Ultimate.exe"];
         poll(&mut w, &games, &ir);
@@ -244,7 +259,7 @@ mod tests {
     #[test]
     fn game_removed_from_settings_while_running_is_reported_stopped() {
         let mut games = builtin_games();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         poll(&mut w, &games, &LMU);
         assert_eq!(poll(&mut w, &games, &LMU), vec![started("lmu")]);
         games.retain(|g| g.id != "lmu");
@@ -256,7 +271,7 @@ mod tests {
     #[test]
     fn exe_list_edited_while_running() {
         let mut games = builtin_games();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         poll(&mut w, &games, &LMU);
         poll(&mut w, &games, &LMU);
         // Adding a second exe name keeps the game running, no event.
@@ -272,7 +287,7 @@ mod tests {
     fn extra_signal_counts_as_running() {
         let games = builtin_games();
         let refs: Vec<&Game> = games.iter().collect();
-        let mut w = GameWatcher::default();
+        let mut w = GameWatcher::new(2);
         let shm = |g: &Game| g.id == "iracing";
         w.poll(&refs, &procs(&[]), &shm);
         assert_eq!(w.poll(&refs, &procs(&[]), &shm), vec![started("iracing")]);
@@ -304,10 +319,14 @@ mod tests {
 
     #[test]
     fn live_snapshot_contains_this_test_process() {
-        let names = running_process_names().expect("snapshot");
+        let processes = running_processes().expect("snapshot");
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
-        assert!(names.contains(&me), "{me} not in snapshot");
+        let pid = std::process::id();
+        assert!(
+            processes.iter().any(|p| p.name == me && p.pid == pid),
+            "{me} ({pid}) not in snapshot"
+        );
     }
 
     #[test]

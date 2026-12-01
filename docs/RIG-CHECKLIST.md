@@ -60,7 +60,9 @@ Start it normally (double-click). The settings window opens and a tray icon appe
 7. **Exclusive fullscreen:** expected that the overlay is hidden behind the game. If you need it there,
    turn on "Speak the applied entry" in the General tab.
 8. **Auto profile:** in the Auto Profile tab, switch it on and add rules for iRacing and LMU. Start each
-   game: its profile is applied once within about 4 s. Quitting the game changes nothing.
+   game: its profile is applied as soon as the game window appears (event-driven, no polling).
+   Quitting the game changes nothing; the log shows the game stopped right when it exits. Switch
+   auto profile off: the log says "not watching for games".
 9. **Auto calibration:** switch it on and add a rule per rim. Swap rims: the matching calibration is
    applied within about 4 s.
 9b. **Raw input (event-driven buttons):** every bound wheel/button-box button and keyboard key opens

@@ -39,6 +39,8 @@ pub struct Hooks {
     /// Tell the input thread which keyboard keys (virtual-key codes) are bound, so it polls only
     /// those.
     pub watch_keys: WatchKeys,
+    /// The settings changed: the detect thread re-reads them (it is not woken otherwise).
+    pub settings_changed: Box<dyn Fn() + Send>,
 }
 
 impl Hooks {
@@ -49,6 +51,7 @@ impl Hooks {
             capturing: Box::new(crate::input::capture_active),
             state_path: Some(super::paths::state_path()),
             watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
+            settings_changed: Box::new(crate::auto::notify_settings_changed),
         }
     }
 }
@@ -670,6 +673,7 @@ impl Engine {
                 .send(OverlayCmd::Reconfigure(settings.overlay.clone()));
         }
         self.settings = settings;
+        (self.hooks.settings_changed)();
         self.sync_watched_keys();
         if !self.settings.auto_profile.enabled {
             self.deferred_profile = None;
@@ -827,6 +831,7 @@ mod tests {
                 let w = watched.clone();
                 Box::new(move |k| *w.lock().unwrap() = k.to_vec())
             },
+            settings_changed: Box::new(|| {}),
         };
         let mut engine = Engine::new(
             settings,

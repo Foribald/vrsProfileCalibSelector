@@ -472,6 +472,8 @@ fn publish_connected(state: &State) {
         .map(|d| d.signature.clone())
         .collect();
     *CONNECTED.write().unwrap_or_else(|p| p.into_inner()) = Some(list);
+    // Auto calibration re-checks the wheels now (no-op while the detect thread is not running).
+    crate::auto::notify_devices_changed();
 }
 
 /// Load every game controller connected at startup.
