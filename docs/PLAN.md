@@ -41,7 +41,7 @@ needs a reverse-engineering spike on the wrapper's API surface (see Agent A, tas
 | Rust | `stable-x86_64-pc-windows-msvc`, cargo 1.100.1, with clippy, rustfmt and rust-src. Installed at `%USERPROFILE%\.cargo\bin` and on the user PATH. **Restart VS Code** so its terminals pick it up |
 | MSVC linker / Windows SDK | VS Build Tools 2022 + 2026, Windows SDK 10.0.26100. `cargo build` of the skeleton verified |
 | .NET | Runtime 8.0.8 only (no SDK). Needed only if the fallback C# sidecar (§4.2) is chosen. Then: `winget install Microsoft.DotNet.SDK.8` |
-| **DirectForce Config Tool** | Not installed, but the app bundle is at `C:\Users\rvpar\Downloads\DirectForce.1.0.0.1.app.exe` (312 MB, v1.0.0.1). Verified read-only: it is a .NET single-file bundle (signature found) containing all five SDK files. Agent A passes it as `config_tool_exe` for the spike, so nothing needs installing. Treat it as untrusted input: extract into a fresh directory, never run it |
+| **DirectForce Config Tool** | Not installed, but the app bundle is at `%USERPROFILE%\Downloads\DirectForce.1.0.0.1.app.exe` (312 MB, v1.0.0.1). Verified read-only: it is a .NET single-file bundle (signature found) containing all five SDK files. Agent A passes it as `config_tool_exe` for the spike, so nothing needs installing. Treat it as untrusted input: extract into a fresh directory, never run it |
 | VRS hardware | Not on the dev box. Everything except Agent A's final verification runs against the **mock backend** |
 
 ---

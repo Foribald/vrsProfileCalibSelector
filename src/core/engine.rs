@@ -446,6 +446,12 @@ impl Engine {
 
     fn on_vrs(&mut self, reply: VrsReply) {
         match reply {
+            VrsReply::SdkProblem(problem) => {
+                if let Some(why) = &problem {
+                    tracing::warn!("VRS SDK unavailable, asking for the Config Tool path: {why}");
+                }
+                self.update_shared(|s| s.sdk_problem = problem);
+            }
             VrsReply::Connection { connected } => {
                 let was_connected = self.connected;
                 self.connected = connected;
@@ -1142,6 +1148,19 @@ mod tests {
             r.t0,
         );
         assert!(r.overlay_cmds().is_empty());
+    }
+
+    #[test]
+    fn sdk_problem_is_shown_until_it_clears() {
+        let mut r = rig();
+        r.engine
+            .on_vrs(VrsReply::SdkProblem(Some("Config Tool not found".into())));
+        assert_eq!(
+            r.shared.read().unwrap().sdk_problem.as_deref(),
+            Some("Config Tool not found")
+        );
+        r.engine.on_vrs(VrsReply::SdkProblem(None));
+        assert_eq!(r.shared.read().unwrap().sdk_problem, None);
     }
 
     #[test]

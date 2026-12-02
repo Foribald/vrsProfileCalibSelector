@@ -55,6 +55,7 @@ where
                 next_retry: Some(Instant::now()),
                 retry_step: 0,
                 last_connect_error: None,
+                sdk_problem: None,
             }
             .run(&commands);
         })
@@ -75,6 +76,8 @@ struct Worker {
     retry_step: usize,
     /// Last connect error logged, so retries do not repeat it.
     last_connect_error: Option<String>,
+    /// Last `SdkProblem` sent (`None`: none reported, or it was cleared).
+    sdk_problem: Option<String>,
 }
 
 enum Flow {
@@ -130,7 +133,18 @@ impl Worker {
     /// Connect now. On success, send the connection state and both lists. Returns `false` only
     /// when the reply channel is closed.
     fn try_connect(&mut self) -> bool {
-        match self.backend.connect() {
+        let result = self.backend.connect();
+        let problem = match &result {
+            Err(VrsError::SdkUnavailable(why)) => Some(why.clone()),
+            _ => None,
+        };
+        if problem != self.sdk_problem {
+            self.sdk_problem = problem.clone();
+            if !self.send(VrsReply::SdkProblem(problem)) {
+                return false;
+            }
+        }
+        match result {
             Ok(()) => {
                 tracing::info!("VRS wheel base connected");
                 self.connected = true;
@@ -728,6 +742,61 @@ mod tests {
         rig.expect_connection(true);
         rig.expect_lists();
         assert_eq!(h.connects.load(Ordering::SeqCst), 5);
+        rig.shutdown();
+    }
+
+    /// Fails with `SdkUnavailable` while `missing` is set (like a Config Tool not found).
+    struct NoSdk {
+        inner: MockBackend,
+        missing: Arc<AtomicBool>,
+    }
+
+    impl WheelbaseBackend for NoSdk {
+        fn connect(&mut self) -> Result<(), VrsError> {
+            if self.missing.load(Ordering::SeqCst) {
+                return Err(VrsError::SdkUnavailable("Config Tool not found".into()));
+            }
+            self.inner.connect()
+        }
+        fn is_connected(&self) -> bool {
+            self.inner.is_connected()
+        }
+        fn list_profiles(&mut self) -> Result<ProfileList, VrsError> {
+            self.inner.list_profiles()
+        }
+        fn apply_profile(&mut self, name: &str) -> Result<bool, VrsError> {
+            self.inner.apply_profile(name)
+        }
+        fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
+            self.inner.list_calibration_profiles()
+        }
+        fn apply_calibration_profile(&mut self, name: &str) -> Result<bool, VrsError> {
+            self.inner.apply_calibration_profile(name)
+        }
+    }
+
+    #[test]
+    fn a_missing_sdk_is_reported_once_and_cleared_when_it_loads() {
+        let missing = Arc::new(AtomicBool::new(true));
+        let rig = start(NoSdk {
+            inner: MockBackend::default(),
+            missing: missing.clone(),
+        });
+        match rig.next() {
+            VrsReply::SdkProblem(Some(why)) => assert!(why.contains("not found"), "{why}"),
+            other => panic!("expected SdkProblem, got {other:?}"),
+        }
+        rig.expect_connection(false);
+        // Retries with the same problem send nothing new.
+        thread::sleep(Duration::from_millis(150));
+        assert!(rig.replies.try_recv().is_err(), "no duplicate reports");
+
+        // The user fixed the path: the engine asks for a reconnect.
+        missing.store(false, Ordering::SeqCst);
+        rig.cmds.send(VrsCmd::Reconnect).unwrap();
+        assert!(matches!(rig.next(), VrsReply::SdkProblem(None)));
+        rig.expect_connection(true);
+        rig.expect_lists();
         rig.shutdown();
     }
 

@@ -1,4 +1,5 @@
-//! General tab: wheel base status, pause, startup, timeout, voice, Config Tool path, settings file.
+//! General tab: wheel base status and pause, startup and tray, behaviour (timeout, voice),
+//! Config Tool path (SDK source), settings file.
 
 use eframe::egui;
 use eframe::egui::{RichText, Ui};
@@ -6,8 +7,19 @@ use eframe::egui::{RichText, Ui};
 use super::{error_label, good_color, page_header, warn_label};
 use crate::{
     core::{paths, types::UiCommand},
-    ui::SettingsApp,
+    ui::{SettingsApp, theme},
+    vrs,
 };
+
+/// A titled inset block of the General card.
+fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    theme::inset(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).font(theme::title_md()));
+        add(ui);
+    });
+    ui.add_space(8.0);
+}
 
 impl SettingsApp {
     pub(in crate::ui) fn general_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -16,99 +28,117 @@ impl SettingsApp {
             "General",
             "Connection, startup behaviour and where the VRS SDK is taken from.",
         );
-        crate::ui::theme::card(ui, |ui| {
-            // ---- wheel base
-            crate::ui::theme::inset(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new("Wheel base").font(crate::ui::theme::title_md()));
-                ui.horizontal(|ui| {
-                    if self.shared.vrs_connected {
-                        let good = good_color(ui);
-                        ui.label(RichText::new("\u{25CF} Connected").color(good));
-                        if let Some(p) = self.shared.profiles.as_ref() {
-                            ui.label(format!(
-                                "{} profiles, active: {}",
-                                p.names.len(),
-                                p.current_name().unwrap_or("?")
-                            ));
-                        }
-                    } else {
-                        warn_label(ui, "\u{25CF} Not connected");
-                        ui.weak("(connects when the wheel base is plugged in, or click Refresh)");
+        // Without the SDK nothing else works, so its source comes first until it loads.
+        let sdk_first = self.shared.sdk_problem.is_some();
+        theme::card(ui, |ui| {
+            if sdk_first {
+                self.config_tool_section(ui, ctx);
+            }
+            self.wheel_base_section(ui);
+            self.startup_section(ui);
+            self.behaviour_section(ui);
+            if !sdk_first {
+                self.config_tool_section(ui, ctx);
+            }
+            self.settings_file_section(ui, ctx);
+        });
+    }
+
+    fn wheel_base_section(&mut self, ui: &mut Ui) {
+        section(ui, "Wheel base", |ui| {
+            ui.horizontal(|ui| {
+                if self.shared.vrs_connected {
+                    let good = good_color(ui);
+                    ui.label(RichText::new("\u{25CF} Connected").color(good));
+                    if let Some(p) = self.shared.profiles.as_ref() {
+                        ui.label(format!(
+                            "{} profiles, active: {}",
+                            p.names.len(),
+                            p.current_name().unwrap_or("?")
+                        ));
                     }
-                    if ui.button("Refresh").clicked() {
-                        self.send(UiCommand::RefreshLists);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let label = if self.paused {
-                        "Resume buttons and auto rules"
-                    } else {
-                        "Pause buttons and auto rules"
-                    };
-                    if ui.button(label).clicked() {
-                        let new = !self.paused;
-                        self.set_paused(new);
-                    }
-                    if self.paused {
-                        warn_label(ui, "Paused: button presses and auto rules are ignored.");
-                    }
-                });
-                ui.weak(
+                } else {
+                    warn_label(ui, "\u{25CF} Not connected");
+                    ui.weak("(connects when the wheel base is plugged in, or click Refresh)");
+                }
+                if ui.button("Refresh").clicked() {
+                    self.send(UiCommand::RefreshLists);
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = if self.paused {
+                    "Resume buttons and auto rules"
+                } else {
+                    "Pause buttons and auto rules"
+                };
+                if ui.button(label).clicked() {
+                    let new = !self.paused;
+                    self.set_paused(new);
+                }
+                if self.paused {
+                    warn_label(ui, "Paused: button presses and auto rules are ignored.");
+                }
+            });
+            ui.weak(
                 "The DirectForce Config Tool and VRS ONE can stay open, but they do not refresh \
                  their display after this app changes a profile or calibration.",
             );
-            });
-            ui.add_space(8.0);
+        });
+    }
 
-            // ---- behaviour
-            crate::ui::theme::inset(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new("Behaviour").font(crate::ui::theme::title_md()));
-                let autostart_is_on = self.autostart_registered;
-                ui.checkbox(&mut self.draft.general.autostart, "Start with Windows");
-                if self.ui.manage_autostart
-                    && self.draft.general.autostart != autostart_is_on
-                    && self.draft.general.autostart == self.published.general.autostart
-                {
-                    ui.weak(format!(
-                        "  (Windows startup entry is currently {})",
-                        if autostart_is_on { "on" } else { "off" }
-                    ));
-                }
-
-                ui.horizontal(|ui| {
-                    ui.label("Selection timeout:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.draft.general.selection_timeout_ms)
-                            .range(500..=60_000)
-                            .speed(25.0)
-                            .suffix(" ms"),
-                    );
-                    ui.weak(format!(
-                        "= {:.1} s without a press before the highlighted entry is applied",
-                        self.draft.general.selection_timeout_ms as f32 / 1000.0
-                    ));
-                });
-
-                ui.checkbox(
+    fn startup_section(&mut self, ui: &mut Ui) {
+        section(ui, "Startup & Tray", |ui| {
+            let autostart_is_on = self.autostart_registered;
+            ui.checkbox(&mut self.draft.general.autostart, "Start with Windows");
+            if self.ui.manage_autostart
+                && self.draft.general.autostart != autostart_is_on
+                && self.draft.general.autostart == self.published.general.autostart
+            {
+                ui.weak(format!(
+                    "  (Windows startup entry is currently {})",
+                    if autostart_is_on { "on" } else { "off" }
+                ));
+            }
+            ui.checkbox(
                 &mut self.draft.general.minimize_to_tray,
                 "Closing the window keeps the app running in the tray (otherwise closing exits)",
             );
+        });
+    }
 
-                ui.checkbox(
-                    &mut self.draft.general.speak,
-                    "Speak the applied entry (text to speech, useful in exclusive fullscreen)",
+    fn behaviour_section(&mut self, ui: &mut Ui) {
+        section(ui, "Behaviour", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Selection timeout:");
+                ui.add(
+                    egui::DragValue::new(&mut self.draft.general.selection_timeout_ms)
+                        .range(500..=60_000)
+                        .speed(25.0)
+                        .suffix(" ms"),
                 );
+                ui.weak(format!(
+                    "= {:.1} s without a press before the highlighted entry is applied",
+                    self.draft.general.selection_timeout_ms as f32 / 1000.0
+                ));
             });
-            ui.add_space(8.0);
+            ui.checkbox(
+                &mut self.draft.general.speak,
+                "Speak the applied entry (text to speech, useful in exclusive fullscreen)",
+            );
+        });
+    }
 
-            // ---- config tool
-            crate::ui::theme::inset(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    egui::RichText::new("DirectForce Config Tool (source of the VRS SDK)")
-                        .font(crate::ui::theme::title_md()),
+    fn config_tool_section(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        section(
+            ui,
+            "DirectForce Config Tool (source of the VRS SDK)",
+            |ui| {
+                ui.weak(
+                    "The app reads VRS's SDK files out of the DirectForce Config Tool program. It \
+                 does not need to be installed, and the app never runs it. Point this to either \
+                 the installed DirectForce Config tool.exe or the file as downloaded from VRS \
+                 (e.g. DirectForce.1.0.0.1.app.exe): both are the same program. VRS ONE cannot \
+                 be used: it does not contain the SDK.",
                 );
                 let default_path = paths::default_config_tool_exe();
                 let mut text = self
@@ -119,7 +149,7 @@ impl SettingsApp {
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
                     let edit = egui::TextEdit::singleline(&mut text)
-                        .hint_text(default_path.display().to_string())
+                        .hint_text(paths::display(&default_path))
                         .desired_width((ui.available_width() - 190.0).max(200.0));
                     if ui.add(edit).changed() {
                         self.draft.general.config_tool_exe =
@@ -145,8 +175,8 @@ impl SettingsApp {
                     Some(_) => {}
                     None => {
                         ui.weak(format!(
-                            "Empty = default location ({}){}",
-                            default_path.display(),
+                            "Empty = default install location ({}){}",
+                            paths::display(&default_path),
                             if default_path.is_file() {
                                 ""
                             } else {
@@ -155,49 +185,98 @@ impl SettingsApp {
                         ));
                     }
                 }
-            });
-            ui.add_space(8.0);
+                self.sdk_extraction_row(ui);
+            },
+        );
+    }
 
-            // ---- settings file
-            crate::ui::theme::inset(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new("Settings file").font(crate::ui::theme::title_md()));
-                ui.weak(format!(
-                    "Saved automatically to {}",
-                    self.ui.settings_path.display()
-                ));
-                ui.horizontal(|ui| {
-                    let idle = !self.io.busy() && self.io.pending.is_none();
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Export..."))
-                        .on_hover_text("Write all settings to a file you choose")
-                        .clicked()
+    fn settings_file_section(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        section(ui, "Settings file", |ui| {
+            ui.weak(format!(
+                "Saved automatically to {}",
+                paths::display(&self.ui.settings_path)
+            ));
+            ui.horizontal(|ui| {
+                let idle = !self.io.busy() && self.io.pending.is_none();
+                if ui
+                    .add_enabled(idle, egui::Button::new("Export..."))
+                    .on_hover_text("Write all settings to a file you choose")
+                    .clicked()
+                {
+                    if self.draft != self.published
+                        && !crate::ui::logic::validation_problems(&self.draft).is_empty()
                     {
-                        if self.draft != self.published
-                            && !crate::ui::logic::validation_problems(&self.draft).is_empty()
-                        {
-                            self.error("Fix the validation problems before exporting.");
-                        } else {
-                            self.flush_pending();
-                            let settings = self.draft.clone();
-                            self.io.start_export(ctx, settings);
-                        }
-                    }
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Import..."))
-                        .on_hover_text("Replace all settings with the contents of a file")
-                        .clicked()
-                    {
+                        self.error("Fix the validation problems before exporting.");
+                    } else {
                         self.flush_pending();
-                        let current = self.draft.clone();
-                        self.io.start_import(ctx, current);
+                        let settings = self.draft.clone();
+                        self.io.start_export(ctx, settings);
                     }
-                    if self.io.busy() {
-                        ui.spinner();
-                        ui.weak("waiting for the file dialog...");
-                    }
-                });
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("Import..."))
+                    .on_hover_text("Replace all settings with the contents of a file")
+                    .clicked()
+                {
+                    self.flush_pending();
+                    let current = self.draft.clone();
+                    self.io.start_import(ctx, current);
+                }
+                if self.io.busy() {
+                    ui.spinner();
+                    ui.weak("waiting for the file dialog...");
+                }
             });
+        });
+    }
+
+    /// Where the SDK was extracted, whether it is current, and the "Re-extract SDK" button.
+    fn sdk_extraction_row(&mut self, ui: &mut Ui) {
+        let exe = vrs::commands::resolve_config_tool(self.draft.general.config_tool_exe.as_deref());
+        let sdk_dir = paths::sdk_dir();
+        let loaded = vrs::real::sdk_loaded();
+        let up_to_date = vrs::bundle::is_up_to_date(&exe, &sdk_dir);
+        ui.horizontal_wrapped(|ui| {
+            let button = ui
+                .add_enabled(exe.is_file(), egui::Button::new("Re-extract SDK"))
+                .on_hover_text(
+                    "Take the SDK files out of the Config Tool again, e.g. after updating it. \
+                     This also happens by itself at startup when the Config Tool file changed.",
+                )
+                .on_disabled_hover_text("Set the path of the Config Tool first.");
+            if button.clicked() {
+                match vrs::bundle::invalidate(&sdk_dir) {
+                    Err(e) => self.error(format!("Cannot reset the SDK extraction: {e:#}")),
+                    // Loaded SDK files are in use until the app exits (never unloaded).
+                    Ok(()) if loaded => self.info(
+                        "The SDK will be extracted again when the app next starts. \
+                         Restart it: Exit from the tray menu, then start it again.",
+                    ),
+                    Ok(()) => {
+                        // Nothing loaded yet: a reconnect extracts and loads it right away.
+                        self.flush_pending();
+                        self.send(UiCommand::RefreshLists);
+                        self.info("Extracting the VRS SDK from the Config Tool...");
+                    }
+                }
+            }
+            if loaded && !up_to_date {
+                warn_label(
+                    ui,
+                    "The Config Tool changed since its SDK was loaded (or a re-extract was asked \
+                     for). Restart the app to use the new SDK files.",
+                );
+            } else if up_to_date {
+                ui.weak(format!(
+                    "SDK files extracted to {}",
+                    paths::display(&sdk_dir)
+                ));
+            } else if self.shared.sdk_problem.is_some() {
+                // The banner above the page says why.
+                error_label(ui, "No SDK files extracted.");
+            } else {
+                ui.weak("The SDK files are extracted when the app first connects.");
+            }
         });
     }
 }

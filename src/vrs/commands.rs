@@ -72,17 +72,17 @@ pub fn real_backend_from(exe: &std::path::Path) -> Result<SdkBackend> {
     if !exe.is_file() {
         bail!(
             "the DirectForce Config Tool was not found at {}.\n\
-             The VRS SDK is taken from it. Install the Config Tool, or set \
-             \"general.config_tool_exe\" in the settings file (or use --settings-file) to its \
-             full path. Use --mock to try the app without a wheel base.",
-            exe.display()
+             The VRS SDK is taken from it. It does not need to be installed: download it from \
+             VRS and set its path on the General tab (\"general.config_tool_exe\" in the \
+             settings file). Use --mock to try the app without a wheel base.",
+            paths::display(exe)
         );
     }
     let sdk_dir = paths::sdk_dir();
     tracing::info!(
         "VRS SDK: taking it from {} into {}",
-        exe.display(),
-        sdk_dir.display()
+        paths::display(exe),
+        paths::display(&sdk_dir)
     );
     bundle::ensure_extracted(exe, &sdk_dir)
         .with_context(|| format!("extracting the VRS SDK from {}", exe.display()))?;

@@ -8,7 +8,8 @@
 //! * Manifest: u32 major, u32 minor, i32 count, 7-bit-length string bundleId; if major >= 2 skip
 //!   8*4+8 bytes. Each entry: i64 offset, i64 size, i64 compressedSize (if major >= 6), u8 type,
 //!   7-bit-length string path. Compressed entries are raw deflate.
-//! * Re-extract when the exe's modified time differs from `sdk/.source-stamp`.
+//! * Re-extract when the exe's modified time, size or path differs from `sdk/.source-stamp`
+//!   (checked each time the SDK is about to be loaded, i.e. at startup), or after [`invalidate`].
 //!
 //! The exe is untrusted input and ~300 MB: it is streamed (never read whole), every size and
 //! count is bounds-checked, and only the wanted file names are ever written (the output name
@@ -268,27 +269,48 @@ pub fn extract(exe: &Path, out_dir: &Path, wanted: &[&str]) -> Result<usize> {
     Ok(found)
 }
 
-/// The exe's last-write time as .NET ticks (100 ns since 0001-01-01 UTC), as text.
+/// Identifies the exe the SDK was taken from: its last-write time as .NET ticks (100 ns since
+/// 0001-01-01 UTC), its size and its path. A Config Tool update changes the first two; pointing
+/// the app at another copy changes the path.
 fn source_stamp(exe: &Path) -> Result<String> {
-    let modified = fs::metadata(exe)
-        .with_context(|| format!("reading {}", exe.display()))?
-        .modified()?;
-    let nanos: i128 = match modified.duration_since(UNIX_EPOCH) {
+    let meta = fs::metadata(exe).with_context(|| format!("reading {}", exe.display()))?;
+    let nanos: i128 = match meta.modified()?.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_nanos() as i128,
         Err(e) => -(e.duration().as_nanos() as i128),
     };
-    Ok((UNIX_EPOCH_TICKS + nanos / 100).to_string())
+    Ok(format!(
+        "{}|{}|{}",
+        UNIX_EPOCH_TICKS + nanos / 100,
+        meta.len(),
+        exe.display()
+    ))
+}
+
+/// Whether `out_dir` holds every SDK file, extracted from `exe` as it is now.
+pub fn is_up_to_date(exe: &Path, out_dir: &Path) -> bool {
+    source_stamp(exe).is_ok_and(|stamp| {
+        fs::read_to_string(out_dir.join(STAMP_FILE)).is_ok_and(|s| s.trim() == stamp)
+            && SDK_FILES.iter().all(|f| out_dir.join(f).is_file())
+    })
+}
+
+/// Forget the extraction, so the next [`ensure_extracted`] extracts again.
+pub fn invalidate(out_dir: &Path) -> Result<()> {
+    match fs::remove_file(out_dir.join(STAMP_FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", out_dir.join(STAMP_FILE).display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Extract only if missing or the Config Tool changed (stamp file).
 pub fn ensure_extracted(exe: &Path, out_dir: &Path) -> Result<()> {
-    let stamp = source_stamp(exe)?;
-    let stamp_path = out_dir.join(STAMP_FILE);
-    let up_to_date = fs::read_to_string(&stamp_path).is_ok_and(|s| s.trim() == stamp)
-        && SDK_FILES.iter().all(|f| out_dir.join(f).is_file());
-    if up_to_date {
+    if is_up_to_date(exe, out_dir) {
         return Ok(());
     }
+    let stamp = source_stamp(exe)?;
+    let stamp_path = out_dir.join(STAMP_FILE);
     // Invalidate first, so an interrupted extraction is retried next time.
     let _ = fs::remove_file(&stamp_path);
     extract(exe, out_dir, SDK_FILES)?;
@@ -554,8 +576,34 @@ mod tests {
         // Different stamp triggers re-extraction.
         fs::write(&dll, b"tampered").unwrap();
         fs::write(out.join(STAMP_FILE), "1").unwrap();
+        assert!(!is_up_to_date(&exe, &out));
         ensure_extracted(&exe, &out).unwrap();
         assert_ne!(fs::read(&dll).unwrap(), b"tampered");
+        assert!(is_up_to_date(&exe, &out));
+
+        // Invalidating (the Re-extract button) forces the next call to extract again.
+        fs::write(&dll, b"tampered").unwrap();
+        invalidate(&out).unwrap();
+        invalidate(&out).unwrap(); // already gone: fine
+        assert!(!is_up_to_date(&exe, &out));
+        ensure_extracted(&exe, &out).unwrap();
+        assert_ne!(fs::read(&dll).unwrap(), b"tampered");
+    }
+
+    #[test]
+    fn another_copy_of_the_config_tool_triggers_reextraction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = write_exe(tmp.path(), &build_bundle(6, &sdk_payloads(), true));
+        let out = tmp.path().join("sdk");
+        ensure_extracted(&exe, &out).unwrap();
+        let copy_dir = tmp.path().join("copy");
+        fs::create_dir(&copy_dir).unwrap();
+        let copy = copy_dir.join(exe.file_name().unwrap());
+        fs::copy(&exe, &copy).unwrap();
+        assert!(
+            !is_up_to_date(&copy, &out),
+            "a different path is a different source"
+        );
     }
 
     #[test]

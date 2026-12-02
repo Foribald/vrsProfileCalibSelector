@@ -153,6 +153,9 @@ pub enum VrsCmd {
 /// Replies from the VRS worker. Errors are plain messages so replies are `Clone`-free and simple.
 #[derive(Debug)]
 pub enum VrsReply {
+    /// The SDK could not be obtained (`Some(why)`), or it can again (`None`). Sent on changes
+    /// only, before the matching `Connection`.
+    SdkProblem(Option<String>),
     Connection {
         connected: bool,
     },
@@ -268,6 +271,9 @@ pub enum EngineEvent {
 #[derive(Debug, Clone, Default)]
 pub struct SharedState {
     pub vrs_connected: bool,
+    /// Why the VRS SDK cannot be loaded (Config Tool not found, files not extractable...).
+    /// While set, the window tells the user to fix the Config Tool path first.
+    pub sdk_problem: Option<String>,
     pub profiles: Option<ProfileList>,
     /// Calibration profiles stored on the wheel base.
     pub calibration_profiles: Option<ProfileList>,

@@ -76,6 +76,12 @@ pub fn demo_devices() -> Vec<DiscoveredDevice> {
 pub fn demo_shared() -> SharedState {
     SharedState {
         vrs_connected: true,
+        // Screenshot hook: show the "set the Config Tool path" state.
+        sdk_problem: std::env::var_os("VRS_UI_DEMO_NO_SDK").map(|_| {
+            "the DirectForce Config Tool was not found at \
+             %LOCALAPPDATA%\\DirectForce\\DirectForce Config tool.exe."
+                .to_string()
+        }),
         profiles: Some(ProfileList {
             current: 0,
             names: MOCK_PROFILES.iter().map(|n| n.to_string()).collect(),

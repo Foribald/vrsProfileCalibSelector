@@ -29,6 +29,10 @@ pub enum VrsError {
     CalibrationProfileNotFound(String),
     #[error("VRS SDK error: {0}")]
     Sdk(String),
+    /// The SDK itself could not be obtained: Config Tool not found, files not extractable or
+    /// not loadable. Fixed by the user (the Config Tool path), not by retrying.
+    #[error("VRS SDK unavailable: {0}")]
+    SdkUnavailable(String),
 }
 
 /// Everything the app needs from the wheel base. Only the **"Wheel Base"** device is addressed

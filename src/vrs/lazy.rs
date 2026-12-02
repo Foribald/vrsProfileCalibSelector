@@ -48,7 +48,7 @@ impl WheelbaseBackend for LazyBackend {
                         tracing::error!("VRS SDK unavailable: {msg}");
                         self.last_error = Some(msg.clone());
                     }
-                    return Err(VrsError::Sdk(msg));
+                    return Err(VrsError::SdkUnavailable(msg));
                 }
             }
         }
@@ -102,7 +102,7 @@ mod tests {
         let mut b = flaky(2, calls.clone());
         assert!(!b.is_connected());
         assert!(matches!(b.list_profiles(), Err(VrsError::NotConnected)));
-        assert!(matches!(b.connect(), Err(VrsError::Sdk(m)) if m.contains("not found")));
+        assert!(matches!(b.connect(), Err(VrsError::SdkUnavailable(m)) if m.contains("not found")));
         assert!(b.connect().is_err());
         assert!(b.connect().is_ok(), "third attempt succeeds");
         assert!(b.is_connected());

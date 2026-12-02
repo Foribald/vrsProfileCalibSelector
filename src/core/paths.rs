@@ -3,7 +3,7 @@
 //! * settings + state: `%APPDATA%\VrsProfileCalibSelector\`
 //! * logs + extracted SDK: `%LOCALAPPDATA%\VrsProfileCalibSelector\`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 
@@ -52,4 +52,85 @@ pub fn default_config_tool_exe() -> PathBuf {
         .data_local_dir()
         .join("DirectForce")
         .join("DirectForce Config tool.exe")
+}
+
+/// `path` for display, with the user's folders written as `%LOCALAPPDATA%`, `%APPDATA%` or
+/// `%USERPROFILE%`, so the Windows user name does not show (e.g. in screenshots).
+pub fn display(path: &Path) -> String {
+    let b = base();
+    // Most specific first: both AppData folders are inside the profile.
+    let folders = [
+        (b.data_local_dir(), "%LOCALAPPDATA%"),
+        (b.config_dir(), "%APPDATA%"),
+        (b.home_dir(), "%USERPROFILE%"),
+    ];
+    display_with(path, &folders)
+}
+
+fn display_with(path: &Path, folders: &[(&Path, &str)]) -> String {
+    let text = path.display().to_string();
+    for (folder, var) in folders {
+        let prefix = folder.display().to_string();
+        let prefix = prefix.trim_end_matches(['\\', '/']);
+        // Windows paths are case-insensitive; only replace a whole folder name.
+        if text.len() >= prefix.len()
+            && text.is_char_boundary(prefix.len())
+            && text[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && matches!(text[prefix.len()..].chars().next(), None | Some('\\' | '/'))
+        {
+            return format!("{var}{}", &text[prefix.len()..]);
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folders() -> Vec<(PathBuf, &'static str)> {
+        vec![
+            (
+                PathBuf::from(r"C:\Users\someone\AppData\Local"),
+                "%LOCALAPPDATA%",
+            ),
+            (
+                PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
+                "%APPDATA%",
+            ),
+            (PathBuf::from(r"C:\Users\someone"), "%USERPROFILE%"),
+        ]
+    }
+
+    fn show(p: &str) -> String {
+        let f = folders();
+        let refs: Vec<(&Path, &str)> = f.iter().map(|(p, v)| (p.as_path(), *v)).collect();
+        display_with(Path::new(p), &refs)
+    }
+
+    #[test]
+    fn user_folders_are_shown_as_variables() {
+        assert_eq!(
+            show(r"C:\Users\someone\AppData\Local\DirectForce\DirectForce Config tool.exe"),
+            r"%LOCALAPPDATA%\DirectForce\DirectForce Config tool.exe"
+        );
+        assert_eq!(
+            show(r"C:\Users\someone\AppData\Roaming\VrsProfileCalibSelector\settings.json"),
+            r"%APPDATA%\VrsProfileCalibSelector\settings.json"
+        );
+        assert_eq!(
+            show(r"c:\users\SOMEONE\Downloads\DirectForce.app.exe"),
+            r"%USERPROFILE%\Downloads\DirectForce.app.exe"
+        );
+    }
+
+    #[test]
+    fn other_paths_are_unchanged() {
+        assert_eq!(show(r"D:\VRS\tool.exe"), r"D:\VRS\tool.exe");
+        // A sibling folder whose name merely starts the same is not the profile.
+        assert_eq!(
+            show(r"C:\Users\someone2\tool.exe"),
+            r"C:\Users\someone2\tool.exe"
+        );
+    }
 }

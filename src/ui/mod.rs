@@ -162,6 +162,20 @@ pub(crate) fn repaint_window() {
     }
 }
 
+/// The SDK problem was already brought to the user's attention (window opened on General).
+/// Reset when the problem goes away, so a new one is announced again.
+static SDK_PROBLEM_ANNOUNCED: AtomicBool = AtomicBool::new(false);
+
+/// `true` once per appearance of an SDK problem: the moment to show the window on General.
+fn announce_sdk_problem(shared: &SharedState) -> bool {
+    if shared.sdk_problem.is_some() {
+        !SDK_PROBLEM_ANNOUNCED.swap(true, Ordering::SeqCst)
+    } else {
+        SDK_PROBLEM_ANNOUNCED.store(false, Ordering::SeqCst);
+        false
+    }
+}
+
 /// The page asked for by the tray while the window was closed (taken once).
 fn take_open_tab() -> Option<Tab> {
     OPEN_TAB.lock().unwrap_or_else(|p| p.into_inner()).take()
@@ -384,6 +398,12 @@ impl SettingsApp {
             self.exe_buffers.clear();
         }
 
+        // Without the SDK nothing works: lead the user to the Config Tool path first.
+        if announce_sdk_problem(&self.shared) {
+            self.tab = Tab::General;
+            self.show_window(ctx);
+        }
+
         // Open requests: second app launch, tray.
         if SHOW_REQUESTED.swap(false, Ordering::SeqCst) {
             self.show_window(ctx);
@@ -562,6 +582,7 @@ impl SettingsApp {
                 bottom: 8,
             }))
             .show(ui, |ui| {
+                self.sdk_problem_banner(ui);
                 if !problems.is_empty() {
                     egui::Frame::new()
                         .fill(ERROR_CONTAINER.gamma_multiply(0.25))
@@ -590,6 +611,41 @@ impl SettingsApp {
             });
 
         self.import_dialog(&ctx);
+    }
+
+    /// On every page while the VRS SDK cannot be loaded: the app cannot do anything until the
+    /// Config Tool path is right.
+    fn sdk_problem_banner(&mut self, ui: &mut egui::Ui) {
+        use theme::color::*;
+        let Some(why) = self.shared.sdk_problem.clone() else {
+            return;
+        };
+        egui::Frame::new()
+            .fill(ERROR_CONTAINER.gamma_multiply(0.25))
+            .stroke(egui::Stroke::new(1.0, ERROR.gamma_multiply(0.4)))
+            .corner_radius(12)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(
+                        "Set the DirectForce Config Tool path first: the VRS SDK could not be \
+                         loaded, so the app cannot talk to the wheel base.",
+                    )
+                    .color(ERROR)
+                    .strong(),
+                );
+                ui.label(egui::RichText::new(why.lines().next().unwrap_or(&why)).color(ERROR));
+                if self.tab != Tab::General {
+                    ui.add_space(4.0);
+                    if theme::secondary_button(ui, "Go to General").clicked() {
+                        self.tab = Tab::General;
+                    }
+                } else {
+                    ui.weak("Fix it in the DirectForce Config Tool section below.");
+                }
+            });
+        ui.add_space(12.0);
     }
 
     /// The rounded left rail: brand, the crimson highlight action, pill navigation, and the
@@ -947,6 +1003,11 @@ fn tray_loop(ctx: &UiContext, tray: &Tray) -> TrayLoopEnd {
         // Woken by every engine state change (see `wake_ui`), so the tooltip stays current.
         if let Ok(shared) = ctx.shared.read() {
             tray.show_wheel_base(&shared);
+            // Started in the tray (e.g. with Windows) but the SDK is missing: say so now.
+            if announce_sdk_problem(&shared) {
+                *OPEN_TAB.lock().unwrap_or_else(|p| p.into_inner()) = Some(Tab::General);
+                return TrayLoopEnd::OpenSettings;
+            }
         }
         for action in tray.drain() {
             tracing::info!("tray action: {action:?}");

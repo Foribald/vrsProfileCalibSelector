@@ -6,9 +6,10 @@ failure in part B and send the log (see the end).
 
 ## A. Setup
 
-1. Install the **DirectForce Config Tool** on the rig (normal location:
-   `%LOCALAPPDATA%\DirectForce\DirectForce Config tool.exe`). If it is somewhere else, put its path in
-   the General tab later, or in `settings.json` as `general.config_tool_exe`.
+1. Have the **DirectForce Config Tool** on the rig. It does not need to be installed: the file as
+   downloaded from VRS (e.g. `DirectForce.1.0.0.1.app.exe`) works too. The default is the install
+   location `%LOCALAPPDATA%\DirectForce\DirectForce Config tool.exe`; for any other location put its
+   path in the General tab later, or in `settings.json` as `general.config_tool_exe`.
 2. Copy `target\release\VrsProfileCalibSelector.exe` to a permanent folder on the rig (for example
    `C:\Tools\VrsSelector\`).
 3. **Close the Config Tool and VRS ONE** for part B. The first run loads VRS's own driver library for

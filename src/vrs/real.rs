@@ -32,6 +32,15 @@ use super::ffi::{NativeDevice, NativeSdk, SdkStatus};
 
 pub const SDK_DLL: &str = "direct_force_sdk_csharp.dll";
 
+/// Set once the SDK DLL is loaded. It is never unloaded (see [`RealSdk`]), so from then on its
+/// files are in use and a fresh extraction only takes effect after a restart.
+static SDK_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process has loaded the SDK DLL.
+pub fn sdk_loaded() -> bool {
+    SDK_LOADED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 // ---------------------------------------------------------------- thread-local callback state
 
 thread_local! {
@@ -235,16 +244,18 @@ impl RealSdk {
     /// callbacks. Does **not** call `Initialize()`.
     pub fn load(sdk_dir: &Path) -> Result<RealSdk, String> {
         let dll = std::path::absolute(sdk_dir.join(SDK_DLL))
-            .map_err(|e| format!("bad SDK path {}: {e}", sdk_dir.display()))?;
+            .map_err(|e| format!("bad SDK path {}: {e}", crate::core::paths::display(sdk_dir)))?;
         if !dll.is_file() {
-            return Err(format!("{} not found", dll.display()));
+            return Err(format!("{} not found", crate::core::paths::display(&dll)));
         }
         // LOAD_WITH_ALTERED_SEARCH_PATH: dependencies are searched next to the DLL, so the
         // extracted VC runtime DLLs resolve. The path must be absolute.
         tracing::info!("VRS SDK: loading {}", dll.display());
         let lib = unsafe { Library::load_with_flags(&dll, LOAD_WITH_ALTERED_SEARCH_PATH) }
-            .map_err(|e| format!("cannot load {}: {e}", dll.display()))?;
+            .map_err(|e| format!("cannot load {}: {e}", crate::core::paths::display(&dll)))?;
+        // On a resolve error `lib` is dropped (unloaded) again, so only flag it after that.
         let api = unsafe { Api::resolve(&lib) }?;
+        SDK_LOADED.store(true, std::sync::atomic::Ordering::Relaxed);
         tracing::info!("VRS SDK: exports resolved; registering callbacks");
         // Callbacks must be in place before the first call that can return a string or throw.
         unsafe {

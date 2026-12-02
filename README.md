@@ -30,8 +30,15 @@ out about the VRS SDK.
 ## Requirements
 
 - Windows 10/11, a VRS DirectForce Pro wheel base.
-- The **DirectForce Config Tool**: either the bundle itself non installed (for example: DirectForce.1.0.0.1.app.exe) or installed. 
-  The app takes VRS's own SDK out of it at runtime (no VRS files are shipped). The Config Tool does not need to be running.
+- The **DirectForce Config Tool**: either the file as downloaded from VRS, not installed (for
+  example `DirectForce.1.0.0.1.app.exe`), or the installed `DirectForce Config tool.exe` (default:
+  `%LOCALAPPDATA%\DirectForce\`); both are the same program. Set its path on the General tab. The
+  app takes VRS's own SDK out of it at runtime (no VRS files are shipped); the Config Tool does not
+  need to be running, and the app never runs it. VRS ONE cannot be used instead: it does not contain
+  the SDK. While the SDK cannot be loaded, the window opens on General (even when started in the
+  tray) and every page asks for this path first.
+- After updating the Config Tool, restart the app: it extracts the SDK again by itself when the
+  Config Tool file changed. The General tab's **Re-extract SDK** button forces it.
 - Games in **borderless or windowed** mode to see the overlay (exclusive fullscreen draws over it; the
   optional spoken announcement covers that case).
 
