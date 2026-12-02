@@ -14,9 +14,10 @@ keyboard key) while you drive, without alt-tabbing.
   Devices are recognised by their USB ids, so changing USB port does not matter.
 - **Status** page: the active profile and calibration at a glance; click one to switch.
 - Runs in the tray (closing the window keeps it running there, or exits it if you untick that
-  option), optionally starts with Windows, settings in JSON with import/export. The settings
-  window's graphics are released while it is closed, so the app idles in the tray at a few MB of
-  RAM and well under 1% of one CPU core.
+  option), optionally starts with Windows, settings in JSON with import/export.
+- Minimum footprint: no timer, event based. 
+  The settings window's graphics are released while it is closed, so the app idles in the tray at a few MB of
+  RAM.
 
 The look follows the VRS DirectForce design system (`docs/vrs_directforce_design_system.md`):
 dark carbon surfaces, racing crimson for the active item and primary actions, telemetry teal for
@@ -29,8 +30,8 @@ out about the VRS SDK.
 ## Requirements
 
 - Windows 10/11, a VRS DirectForce Pro wheel base.
-- The **DirectForce Config Tool** installed. The app takes VRS's own SDK out of it at runtime (no VRS
-  files are shipped). The Config Tool does not need to be running.
+- The **DirectForce Config Tool**: either the bundle itself non installed (for example: DirectForce.1.0.0.1.app.exe) or installed. 
+  The app takes VRS's own SDK out of it at runtime (no VRS files are shipped). The Config Tool does not need to be running.
 - Games in **borderless or windowed** mode to see the overlay (exclusive fullscreen draws over it; the
   optional spoken announcement covers that case).
 
@@ -81,4 +82,5 @@ cargo test
 The design and the multi-agent plan are in `docs/PLAN.md`; what was learned about the VRS SDK is in
 `docs/sdk-findings.md`; the hardware test list is `docs/RIG-CHECKLIST.md`.
 
-**Status:** not yet tested against a real wheel base (see `docs/RIG-CHECKLIST.md`).
+## Disclaimer
+Unofficial community tool, not affiliated with or endorsed by VRS (Virtual Racing School). Use at your own risk.
