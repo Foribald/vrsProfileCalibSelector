@@ -888,7 +888,8 @@ fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOu
     let viewport = egui::ViewportBuilder::default()
         .with_title("VRS Profile & Calibration Selector")
         .with_inner_size([1200.0, 860.0])
-        .with_min_inner_size([1020.0, 780.0])
+        // Short windows are fine: the rail and every page scroll.
+        .with_min_inner_size([1020.0, 480.0])
         .with_icon(egui::IconData {
             rgba,
             width: w,
