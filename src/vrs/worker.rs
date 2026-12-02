@@ -344,7 +344,7 @@ mod tests {
             self.gate()?;
             self.inner.list_profiles()
         }
-        fn apply_profile(&mut self, name: &str) -> Result<(), VrsError> {
+        fn apply_profile(&mut self, name: &str) -> Result<bool, VrsError> {
             self.gate()?;
             self.inner.apply_profile(name)
         }
@@ -352,7 +352,7 @@ mod tests {
             self.gate()?;
             self.inner.list_calibration_profiles()
         }
-        fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
+        fn apply_calibration_profile(&mut self, name: &str) -> Result<bool, VrsError> {
             self.gate()?;
             self.inner.apply_calibration_profile(name)
         }
@@ -468,7 +468,7 @@ mod tests {
         match rig.next() {
             VrsReply::ProfileApplied { name, result } => {
                 assert_eq!(name, "Rally");
-                assert_eq!(result, Ok(()));
+                assert_eq!(result, Ok(true));
             }
             other => panic!("{other:?}"),
         }
@@ -512,7 +512,7 @@ mod tests {
         match rig.next() {
             VrsReply::CalibrationApplied { name, result } => {
                 assert_eq!(name, "GT");
-                assert_eq!(result, Ok(()));
+                assert_eq!(result, Ok(true));
             }
             other => panic!("{other:?}"),
         }
@@ -566,7 +566,10 @@ mod tests {
         rig.cmds.send(VrsCmd::ApplyProfile("Rally".into())).unwrap();
         assert!(matches!(
             rig.next(),
-            VrsReply::ProfileApplied { result: Ok(()), .. }
+            VrsReply::ProfileApplied {
+                result: Ok(true),
+                ..
+            }
         ));
         rig.shutdown();
     }
@@ -597,13 +600,13 @@ mod tests {
             fn list_profiles(&mut self) -> Result<ProfileList, VrsError> {
                 Err(VrsError::Sdk("LoadSettingsSync failed".into()))
             }
-            fn apply_profile(&mut self, n: &str) -> Result<(), VrsError> {
+            fn apply_profile(&mut self, n: &str) -> Result<bool, VrsError> {
                 self.0.apply_profile(n)
             }
             fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
                 self.0.list_calibration_profiles()
             }
-            fn apply_calibration_profile(&mut self, n: &str) -> Result<(), VrsError> {
+            fn apply_calibration_profile(&mut self, n: &str) -> Result<bool, VrsError> {
                 self.0.apply_calibration_profile(n)
             }
         }

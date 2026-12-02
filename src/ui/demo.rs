@@ -14,6 +14,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use super::{UiContext, capture::FakeCapture};
 use crate::{
     core::{
+        history::{HistoryEntry, Source},
         settings::{Binding, BindingAction, CalibrationRule, KnownDevice, ProfileRule, Settings},
         types::{
             Calibration, DeviceSignature, DiscoveredDevice, DiscoverySource, EngineEvent,
@@ -91,7 +92,63 @@ pub fn demo_shared() -> SharedState {
         paused: false,
         status: Some("Demo data".into()),
         applying: None,
+        history: Arc::new(demo_history()),
     }
+}
+
+/// A few past changes for the History page, newest first.
+fn demo_history() -> Vec<HistoryEntry> {
+    use crate::core::{history::Mode, types::SelectorKind::*};
+    let e = |time: &str, kind, name: &str, mode, trigger: &str, error: Option<&str>| HistoryEntry {
+        time: format!("2026-12-01T{time}+01:00"),
+        kind,
+        name: name.into(),
+        mode,
+        trigger: trigger.into(),
+        error: error.map(Into::into),
+    };
+    vec![
+        e(
+            "21:12:40",
+            Profile,
+            "iRacing GT3",
+            Mode::Auto,
+            "iRacing started",
+            None,
+        ),
+        e(
+            "20:58:03",
+            Calibration,
+            "F28 rim",
+            Mode::Manual,
+            "Button or key",
+            None,
+        ),
+        e(
+            "20:57:51",
+            Profile,
+            "Rally",
+            Mode::Manual,
+            "Settings window",
+            None,
+        ),
+        e(
+            "20:41:17",
+            Calibration,
+            "Formula rim",
+            Mode::Auto,
+            "Formula V2 Rim connected",
+            Some("SetCurrentCalibrationProfile(2) was refused"),
+        ),
+        e(
+            "19:05:22",
+            Calibration,
+            "F28 rim",
+            Mode::Auto,
+            "Ascher F28-SC connected",
+            None,
+        ),
+    ]
 }
 
 /// How long the fake wheel base takes to apply a change (shows the spinner).
@@ -105,6 +162,7 @@ fn demo_apply(
     name: String,
     apply: impl FnOnce(&mut SharedState),
 ) {
+    let applied = Some((kind, name.clone()));
     if let Ok(mut s) = shared.write() {
         s.applying = Some((kind, name));
     }
@@ -113,6 +171,10 @@ fn demo_apply(
     if let Ok(mut s) = shared.write() {
         apply(&mut s);
         s.applying = None;
+        if let Some((kind, name)) = applied {
+            let entry = HistoryEntry::now(kind, &name, &Source::Window, None);
+            Arc::make_mut(&mut s.history).insert(0, entry);
+        }
     }
     crate::ui::repaint_window();
 }

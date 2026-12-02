@@ -43,15 +43,17 @@ pub trait WheelbaseBackend: Send {
     /// `LoadSettingsSync` + names + current index.
     fn list_profiles(&mut self) -> Result<ProfileList, VrsError>;
     /// `SetCurrentProfile` (retry once after 200 ms) + `UpdateSettingsSync`.
-    /// Applying the already-active profile is a no-op.
-    fn apply_profile(&mut self, name: &str) -> Result<(), VrsError>;
+    /// Applying the already-active profile writes nothing. `Ok(true)`: switched; `Ok(false)`: it
+    /// was already the active one.
+    fn apply_profile(&mut self, name: &str) -> Result<bool, VrsError>;
     /// The calibration profiles stored on the wheel base (`current` = the active one). They carry
     /// the steering center; they are created with the Config Tool's wizard (decision D2).
     fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError>;
     /// Make the named on-device calibration profile the active one (`SetCurrentCalibrationProfile`;
     /// it carries the steering center). Validates the name first
-    /// ([`VrsError::CalibrationProfileNotFound`]). Selecting the already-active one is a no-op.
-    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError>;
+    /// ([`VrsError::CalibrationProfileNotFound`]). Selecting the already-active one writes nothing
+    /// (`Ok(false)`, like [`Self::apply_profile`]).
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<bool, VrsError>;
 }
 
 /// Start the VRS worker thread. The backend is **created inside the thread** by `make_backend`,

@@ -166,6 +166,14 @@ elevated and this app does not. Function keys and the numeric keypad are good ch
 - **Export**: save-as dialog writes the full settings. **Import**: open dialog, validate, show a
   summary diff, confirm, replace, hot-reload with no restart.
 - Logs: `%LOCALAPPDATA%\VrsProfileCalibSelector\logs\` (daily rolling).
+- **Change history**: `%APPDATA%\VrsProfileCalibSelector\history.json`, the last 100 profile and
+  calibration changes, newest first: `{ "changes": [ { "time", "kind", "name", "mode", "trigger",
+  "error"? } ] }`. `mode` is `auto` (an auto rule) or `manual` (button, key, Status page);
+  `trigger` says what caused it (`iRacing started`, `Ascher F28 connected`, `Button or key`,
+  `Settings window`); `error` is only there for a change that failed. Shown on the History page
+  (also tray → Change history), which exports the same JSON.
+- An auto action whose entry is already active writes nothing to the wheel base, shows no
+  overlay frame, says nothing and is not recorded. A button or the window still confirms it.
 
 ```json
 {

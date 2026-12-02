@@ -63,7 +63,7 @@ impl WheelbaseBackend for LazyBackend {
         self.inner()?.list_profiles()
     }
 
-    fn apply_profile(&mut self, name: &str) -> Result<(), VrsError> {
+    fn apply_profile(&mut self, name: &str) -> Result<bool, VrsError> {
         self.inner()?.apply_profile(name)
     }
 
@@ -71,7 +71,7 @@ impl WheelbaseBackend for LazyBackend {
         self.inner()?.list_calibration_profiles()
     }
 
-    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<bool, VrsError> {
         self.inner()?.apply_calibration_profile(name)
     }
 }

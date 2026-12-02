@@ -5,6 +5,7 @@ mod auto;
 mod buttons;
 mod devices;
 mod general;
+mod history;
 mod lists;
 mod overlay;
 mod status;
@@ -25,10 +26,11 @@ pub enum Tab {
     AutoProfile,
     AutoCalibration,
     Overlay,
+    History,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 9] = [
+    pub const ALL: [Tab; 10] = [
         Tab::Status,
         Tab::General,
         Tab::Devices,
@@ -38,6 +40,7 @@ impl Tab {
         Tab::AutoProfile,
         Tab::AutoCalibration,
         Tab::Overlay,
+        Tab::History,
     ];
 
     /// Match a page by its title, ignoring case and spaces (`autoprofile`, `Auto Profile`).
@@ -65,6 +68,7 @@ impl Tab {
             Tab::AutoProfile => icon::SPORTS_SCORE,
             Tab::AutoCalibration => icon::AUTORENEW,
             Tab::Overlay => icon::LAYERS,
+            Tab::History => icon::HISTORY,
         }
     }
 
@@ -79,6 +83,7 @@ impl Tab {
             Tab::AutoProfile => "Auto Profile",
             Tab::AutoCalibration => "Auto Calibration",
             Tab::Overlay => "Overlay",
+            Tab::History => "History",
         }
     }
 }
@@ -95,6 +100,7 @@ impl SettingsApp {
             Tab::AutoProfile => self.auto_profile_tab(ui),
             Tab::AutoCalibration => self.auto_calibration_tab(ui),
             Tab::Overlay => self.overlay_tab(ui),
+            Tab::History => self.history_tab(ui, ctx),
         }
     }
 }

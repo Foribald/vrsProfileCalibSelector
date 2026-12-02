@@ -7,7 +7,7 @@
 //! Both selector `Apply` and auto-rule `Action`s go through one path ([`Engine::apply`]).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -16,6 +16,7 @@ use std::{
 use crossbeam_channel::{Receiver, Sender};
 
 use super::{
+    history::{History, HistoryEntry, Source},
     selector::{Selector, Tick},
     settings::{BindingAction, RuntimeState, Settings},
     types::{
@@ -36,6 +37,8 @@ pub struct Hooks {
     pub capturing: Box<dyn Fn() -> bool + Send>,
     /// Where `state.json` (the active calibration) is saved. `None` disables saving.
     pub state_path: Option<PathBuf>,
+    /// Where the change history (`history.json`) is kept. `None`: memory only.
+    pub history_path: Option<PathBuf>,
     /// Tell the input thread which keyboard keys (virtual-key codes) are bound, so it polls only
     /// those.
     pub watch_keys: WatchKeys,
@@ -52,6 +55,7 @@ impl Hooks {
             speak: Box::new(crate::platform::tts::speak),
             capturing: Box::new(crate::input::capture_active),
             state_path: Some(super::paths::state_path()),
+            history_path: Some(super::paths::history_path()),
             watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
             settings_changed: Box::new(crate::auto::notify_settings_changed),
             shared_changed: Box::new(crate::ui::repaint_window),
@@ -95,6 +99,10 @@ pub struct Engine {
     pending_frame: Option<OverlayModel>,
     /// Ticks until the result frame on screen has expired (a pending frame waits for it).
     status_ticks: u8,
+    /// Changes sent to the worker and not answered yet, oldest first, with who asked for them
+    /// (the worker answers in order).
+    in_flight: VecDeque<(SelectorKind, String, Source)>,
+    history: History,
 }
 
 /// Tick period while something is on screen (countdown, frame timing).
@@ -119,6 +127,7 @@ impl Engine {
             .as_deref()
             .and_then(|n| settings.calibrations.iter().find(|c| c.name == n))
             .map(|c| c.calibration_profile.clone());
+        let history = History::load(hooks.history_path.clone());
         let engine = Self {
             profile_sel: Selector::new(SelectorKind::Profile, timeout),
             calibration_sel: Selector::new(SelectorKind::Calibration, timeout),
@@ -139,7 +148,11 @@ impl Engine {
             deferred_calibration: None,
             pending_frame: None,
             status_ticks: 0,
+            in_flight: VecDeque::new(),
+            history,
         };
+        let changes = Arc::new(engine.history.list());
+        engine.update_shared(|s| s.history = changes);
         engine.sync_watched_keys();
         engine
     }
@@ -371,10 +384,11 @@ impl Engine {
             let _ = self.overlay.send(OverlayCmd::Show(model));
         }
         self.status_ticks = FAILED_TICKS;
-        self.apply(match kind {
+        let action = match kind {
             SelectorKind::Profile => Action::ApplyProfile(name),
             SelectorKind::Calibration => Action::ApplyCalibration(name),
-        });
+        };
+        self.apply(action, Source::Button);
     }
 
     fn list_open(&self) -> bool {
@@ -384,7 +398,7 @@ impl Engine {
     // ------------------------------------------------------------------ the one apply path
 
     /// Selector timeouts, auto rules and the settings window all end up here.
-    fn apply(&mut self, action: Action) {
+    fn apply(&mut self, action: Action, source: Source) {
         match action {
             Action::ApplyProfile(name) => {
                 if !self.connected {
@@ -392,6 +406,8 @@ impl Engine {
                     return;
                 }
                 self.update_shared(|s| s.applying = Some((SelectorKind::Profile, name.clone())));
+                self.in_flight
+                    .push_back((SelectorKind::Profile, name.clone(), source));
                 let _ = self.vrs.send(VrsCmd::ApplyProfile(name));
             }
             Action::ApplyCalibration(name) => {
@@ -408,14 +424,16 @@ impl Engine {
                     return;
                 };
                 let calibration_profile = cal.calibration_profile.clone();
-                self.send_calibration(name, calibration_profile);
+                self.send_calibration(name, calibration_profile, source);
             }
         }
     }
 
-    fn send_calibration(&mut self, name: String, calibration_profile: String) {
+    fn send_calibration(&mut self, name: String, calibration_profile: String, source: Source) {
         self.sent_profiles
             .insert(name.clone(), calibration_profile.clone());
+        self.in_flight
+            .push_back((SelectorKind::Calibration, name.clone(), source));
         self.update_shared(|s| s.applying = Some((SelectorKind::Calibration, name.clone())));
         let _ = self.vrs.send(VrsCmd::ApplyCalibration {
             name,
@@ -435,6 +453,7 @@ impl Engine {
                     self.calibration_profiles = None;
                     // The device is gone: whatever the user was choosing cannot be applied.
                     self.cancel_selectors();
+                    self.in_flight.clear();
                 }
                 if connected && !was_connected {
                     self.replay_deferred();
@@ -479,23 +498,28 @@ impl Engine {
                     clear_applying(s, SelectorKind::Calibration);
                 });
             }
-            VrsReply::ProfileApplied { name, result } => match result {
-                Ok(()) => self.succeed(SelectorKind::Profile, &name),
-                Err(e) => {
-                    self.update_shared(|s| clear_applying(s, SelectorKind::Profile));
-                    self.fail(
-                        SelectorKind::Profile,
-                        &format!("Profile change failed: {e}"),
-                    );
+            VrsReply::ProfileApplied { name, result } => {
+                let source = self.take_source(SelectorKind::Profile, &name);
+                match result {
+                    Ok(changed) => self.succeed(SelectorKind::Profile, &name, changed, &source),
+                    Err(e) => {
+                        self.update_shared(|s| clear_applying(s, SelectorKind::Profile));
+                        self.record(SelectorKind::Profile, &name, &source, Some(e.clone()));
+                        self.fail(
+                            SelectorKind::Profile,
+                            &format!("Profile change failed: {e}"),
+                        );
+                    }
                 }
-            },
+            }
             VrsReply::CalibrationApplied { name, result } => {
+                let source = self.take_source(SelectorKind::Calibration, &name);
                 if result.is_err() {
                     self.update_shared(|s| clear_applying(s, SelectorKind::Calibration));
                 }
                 let sent = self.sent_profiles.remove(&name);
                 match result {
-                    Ok(()) => {
+                    Ok(changed) => {
                         let profile = sent.or_else(|| {
                             self.settings
                                 .calibrations
@@ -509,12 +533,15 @@ impl Engine {
                             self.mark_device_calibration_profile(p);
                         }
                         self.set_active(profile.map(|p| (name.clone(), p)));
-                        self.succeed(SelectorKind::Calibration, &name);
+                        self.succeed(SelectorKind::Calibration, &name, changed, &source);
                     }
-                    Err(e) => self.fail(
-                        SelectorKind::Calibration,
-                        &format!("Calibration change failed: {e}"),
-                    ),
+                    Err(e) => {
+                        self.record(SelectorKind::Calibration, &name, &source, Some(e.clone()));
+                        self.fail(
+                            SelectorKind::Calibration,
+                            &format!("Calibration change failed: {e}"),
+                        );
+                    }
                 }
             }
         }
@@ -567,17 +594,19 @@ impl Engine {
         if self.paused {
             return;
         }
-        if let Some((_, profile)) = profile
+        if let Some((game_id, profile)) = profile
             && self.settings.auto_profile.enabled
         {
             tracing::info!("applying the deferred auto profile '{profile}'");
-            self.apply(Action::ApplyProfile(profile));
+            let why = self.game_started_reason(&game_id);
+            self.apply(Action::ApplyProfile(profile), Source::Auto(why));
         }
-        if let Some((_, calibration)) = calibration
+        if let Some((wheel, calibration)) = calibration
             && self.settings.auto_calibration.enabled
         {
             tracing::info!("applying the deferred auto calibration '{calibration}'");
-            self.apply(Action::ApplyCalibration(calibration));
+            let why = wheel_connected_reason(&wheel);
+            self.apply(Action::ApplyCalibration(calibration), Source::Auto(why));
         }
     }
 
@@ -634,7 +663,12 @@ impl Engine {
         for action in actions {
             tracing::info!(?action, "auto rule");
             if self.connected {
-                self.apply(action);
+                let why = match event {
+                    DetectEvent::GameStarted { game_id } => self.game_started_reason(game_id),
+                    DetectEvent::WheelConnected(wheel) => wheel_connected_reason(wheel),
+                    _ => "Auto rule".to_string(),
+                };
+                self.apply(action, Source::Auto(why));
                 continue;
             }
             // Not connected yet (logon) or unplugged: apply as soon as it connects.
@@ -655,13 +689,15 @@ impl Engine {
             UiCommand::RefreshLists => {
                 let _ = self.vrs.send(VrsCmd::Refresh);
             }
-            UiCommand::ApplyProfileNow(name) => self.apply(Action::ApplyProfile(name)),
+            UiCommand::ApplyProfileNow(name) => {
+                self.apply(Action::ApplyProfile(name), Source::Window);
+            }
             UiCommand::ApplyCalibrationNow {
                 name,
                 calibration_profile,
             } => {
                 if self.connected {
-                    self.send_calibration(name, calibration_profile);
+                    self.send_calibration(name, calibration_profile, Source::Window);
                 } else {
                     self.fail(SelectorKind::Calibration, "Wheel base not connected");
                 }
@@ -724,8 +760,54 @@ impl Engine {
 
     // ------------------------------------------------------------------ feedback
 
-    fn succeed(&mut self, kind: SelectorKind, name: &str) {
-        tracing::info!("{} '{name}' applied", kind.title());
+    /// History text for an auto profile: `iRacing started`.
+    fn game_started_reason(&self, game_id: &str) -> String {
+        let game = self
+            .settings
+            .auto_profile
+            .games
+            .iter()
+            .find(|g| g.id == game_id)
+            .map_or(game_id, |g| g.name.as_str());
+        format!("{game} started")
+    }
+
+    /// Who asked for the change the worker just answered (the oldest one in flight for it).
+    fn take_source(&mut self, kind: SelectorKind, name: &str) -> Source {
+        self.in_flight
+            .iter()
+            .position(|(k, n, _)| *k == kind && n == name)
+            .and_then(|i| self.in_flight.remove(i))
+            .map_or(Source::Window, |(_, _, source)| source)
+    }
+
+    /// Add a change (or a failed one) to the history and publish it.
+    fn record(&mut self, kind: SelectorKind, name: &str, source: &Source, error: Option<String>) {
+        self.history
+            .push(HistoryEntry::now(kind, name, source, error));
+        let changes = Arc::new(self.history.list());
+        self.update_shared(|s| s.history = changes);
+    }
+
+    /// The worker confirmed a change. `changed == false`: the entry was already active, so
+    /// nothing was written; an auto rule then stays silent (no frame, no speech, no history),
+    /// while a button or the window still gets its confirmation.
+    fn succeed(&mut self, kind: SelectorKind, name: &str, changed: bool, source: &Source) {
+        if !changed && source.is_auto() {
+            tracing::info!(
+                "{} '{name}' already active ({}): nothing to change",
+                kind.title(),
+                source.describe()
+            );
+            self.update_shared(|s| s.status = None);
+            return;
+        }
+        if changed {
+            tracing::info!("{} '{name}' applied", kind.title());
+            self.record(kind, name, source, None);
+        } else {
+            tracing::info!("{} '{name}' was already active", kind.title());
+        }
         self.status_frame(kind, OverlayStatus::Applied(name.to_owned()));
         self.update_shared(|s| s.status = None);
         if self.settings.general.speak {
@@ -772,6 +854,20 @@ impl Engine {
     }
 }
 
+/// History text for an auto calibration: `Ascher F28 connected` (or its VID:PID).
+fn wheel_connected_reason(wheel: &DeviceSignature) -> String {
+    let label = wheel
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map_or_else(
+            || format!("{}:{}", wheel.vid.to_uppercase(), wheel.pid.to_uppercase()),
+            str::to_owned,
+        );
+    format!("{label} connected")
+}
+
 /// The change of this kind in flight is done (or failed).
 fn clear_applying(s: &mut SharedState, kind: SelectorKind) {
     if s.applying.as_ref().is_some_and(|(k, _)| *k == kind) {
@@ -792,6 +888,7 @@ mod tests {
 
     use super::*;
     use crate::core::{
+        history::Mode,
         settings::{Binding, CalibrationRule, ProfileRule},
         types::{Calibration, DeviceSignature},
     };
@@ -862,6 +959,7 @@ mod tests {
                 Box::new(move || c.load(Ordering::SeqCst))
             },
             state_path: None,
+            history_path: None,
             watch_keys: {
                 let w = watched.clone();
                 Box::new(move |k| *w.lock().unwrap() = k.to_vec())
@@ -1124,7 +1222,7 @@ mod tests {
         let mut r = rig_with(s);
         r.engine.on_vrs(VrsReply::ProfileApplied {
             name: "GT3".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         let m = r.last_model().unwrap();
         assert_eq!(m.status, OverlayStatus::Applied("GT3".into()));
@@ -1140,7 +1238,7 @@ mod tests {
         let mut r = rig();
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Formula rim".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         assert_eq!(r.engine.active_calibration.as_deref(), Some("Formula rim"));
         assert_eq!(
@@ -1239,7 +1337,8 @@ mod tests {
             r.t0,
         );
         // The rules skip unknown calibrations themselves; a direct apply reports it.
-        r.engine.apply(Action::ApplyCalibration("Ghost".into()));
+        r.engine
+            .apply(Action::ApplyCalibration("Ghost".into()), Source::Window);
         assert!(matches!(
             r.last_model().unwrap().status,
             OverlayStatus::Failed(ref t) if t.contains("Ghost")
@@ -1519,7 +1618,7 @@ mod tests {
         // An auto rule's profile change finishes meanwhile.
         r.engine.on_vrs(VrsReply::ProfileApplied {
             name: "GT3".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         assert!(r.overlay_cmds().is_empty(), "the open list stays on screen");
         r.tick(Duration::from_secs(1) + T);
@@ -1556,7 +1655,7 @@ mod tests {
         // An auto rule switches to "Formula rim" while the list is open.
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Formula rim".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         r.vrs_cmds();
         // The user keeps F28 highlighted and waits: F28 is no longer active, so apply it.
@@ -1653,7 +1752,7 @@ mod tests {
         );
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Brand new".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         // The worker's refresh arrives before the window has saved "Brand new".
         r.engine.on_vrs(device_calibration_profiles(2));
@@ -1697,7 +1796,7 @@ mod tests {
         );
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Formula rim".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         // The window autosaves before the worker's refresh arrives (or the refresh fails).
         r.engine
@@ -1726,7 +1825,7 @@ mod tests {
         );
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "F28".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         r.engine.on_vrs(device_calibration_profiles(2)); // device on "GT rim"
         assert_eq!(r.engine.active_calibration.as_deref(), Some("F28"));
@@ -1744,7 +1843,7 @@ mod tests {
         );
         r.engine.on_vrs(VrsReply::CalibrationApplied {
             name: "Brand new".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         // The draft that arrives no longer has "Brand new": follow its profile.
         r.engine
@@ -1771,7 +1870,7 @@ mod tests {
         );
         r.engine.on_vrs(VrsReply::ProfileApplied {
             name: "Hypercar".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         assert_eq!(
             r.last_model().unwrap().status,
@@ -1808,7 +1907,7 @@ mod tests {
 
         r.engine.on_vrs(VrsReply::ProfileApplied {
             name: "GT3".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         assert!(r.engine.needs_tick(), "a result frame is showing");
         for i in 1..=APPLIED_TICKS {
@@ -1879,7 +1978,7 @@ mod tests {
         // Applied, but the new active entry is only known with the list that follows.
         r.engine.on_vrs(VrsReply::ProfileApplied {
             name: "Rally".into(),
-            result: Ok(()),
+            result: Ok(true),
         });
         assert!(r.shared.read().unwrap().applying.is_some());
         r.engine.on_vrs(VrsReply::Profiles(Ok(ProfileList {
@@ -1915,5 +2014,170 @@ mod tests {
         );
         r.engine.on_vrs(VrsReply::Connection { connected: false });
         assert_eq!(r.shared.read().unwrap().applying, None);
+    }
+
+    fn auto_rig() -> Rig {
+        let mut s = settings();
+        s.general.speak = true;
+        s.auto_profile.enabled = true;
+        s.auto_profile.rules.push(ProfileRule {
+            enabled: true,
+            game_id: "iracing".into(),
+            profile: "Hypercar".into(),
+        });
+        let mut r = rig_with(s);
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::GameStarted {
+                game_id: "iracing".into(),
+            }),
+            r.t0,
+        );
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [VrsCmd::ApplyProfile(n)] if n == "Hypercar"),
+            "{cmds:?}"
+        );
+        r.overlay_cmds();
+        r
+    }
+
+    fn history(r: &Rig) -> Vec<HistoryEntry> {
+        r.shared.read().unwrap().history.to_vec()
+    }
+
+    #[test]
+    fn an_auto_rule_that_finds_the_entry_already_active_stays_silent() {
+        let mut r = auto_rig();
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "Hypercar".into(),
+            result: Ok(false),
+        });
+        assert!(
+            r.last_model().is_none(),
+            "no frame for a change that was not needed"
+        );
+        assert!(r.spoken.lock().unwrap().is_empty());
+        assert!(history(&r).is_empty(), "nothing changed, nothing recorded");
+    }
+
+    #[test]
+    fn an_auto_change_is_shown_and_recorded_with_its_reason() {
+        let mut r = auto_rig();
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "Hypercar".into(),
+            result: Ok(true),
+        });
+        assert_eq!(
+            r.last_model().unwrap().status,
+            OverlayStatus::Applied("Hypercar".into())
+        );
+        let h = history(&r);
+        assert_eq!(h.len(), 1);
+        assert_eq!(
+            (
+                h[0].kind,
+                h[0].name.as_str(),
+                h[0].mode,
+                h[0].trigger.as_str()
+            ),
+            (
+                SelectorKind::Profile,
+                "Hypercar",
+                Mode::Auto,
+                "iRacing started"
+            )
+        );
+        assert_eq!(h[0].error, None);
+    }
+
+    #[test]
+    fn a_manual_pick_of_the_active_entry_is_confirmed_but_not_recorded() {
+        let mut r = rig();
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyProfileNow("Formula".into())),
+            r.t0,
+        );
+        r.overlay_cmds();
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "Formula".into(),
+            result: Ok(false),
+        });
+        assert_eq!(
+            r.last_model().unwrap().status,
+            OverlayStatus::Applied("Formula".into())
+        );
+        assert!(history(&r).is_empty());
+    }
+
+    #[test]
+    fn button_window_and_failed_changes_are_recorded_newest_first() {
+        let mut r = rig();
+        // A button pick: open the calibration list, move once, let it time out.
+        r.press(8, Duration::ZERO);
+        r.press(8, Duration::from_millis(100));
+        r.tick(Duration::from_millis(100) + T);
+        let cmds = r.vrs_cmds();
+        let Some(VrsCmd::ApplyCalibration { name, .. }) = cmds.last() else {
+            panic!("{cmds:?}");
+        };
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: name.clone(),
+            result: Ok(true),
+        });
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyProfileNow("GT3".into())),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::ProfileApplied {
+            name: "GT3".into(),
+            result: Err("refused".into()),
+        });
+        let h = history(&r);
+        assert_eq!(h.len(), 2, "{h:?}");
+        assert_eq!(
+            (h[0].mode, h[0].trigger.as_str(), h[0].error.as_deref()),
+            (Mode::Manual, "Settings window", Some("refused"))
+        );
+        assert_eq!(
+            (
+                h[1].kind,
+                h[1].mode,
+                h[1].trigger.as_str(),
+                h[1].error.as_deref()
+            ),
+            (
+                SelectorKind::Calibration,
+                Mode::Manual,
+                "Button or key",
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn a_deferred_auto_calibration_names_the_wheel() {
+        let mut s = settings();
+        s.auto_calibration.enabled = true;
+        s.auto_calibration.rules.push(CalibrationRule {
+            enabled: true,
+            wheel: wheel(),
+            calibration: "Formula rim".into(),
+        });
+        let mut r = rig_with(s);
+        r.engine.on_vrs(VrsReply::Connection { connected: false });
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelConnected(wheel())),
+            r.t0,
+        );
+        r.engine.on_vrs(VrsReply::Connection { connected: true });
+        r.vrs_cmds();
+        r.engine.on_vrs(VrsReply::CalibrationApplied {
+            name: "Formula rim".into(),
+            result: Ok(true),
+        });
+        let h = history(&r);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].mode, Mode::Auto);
+        assert!(h[0].trigger.ends_with(" connected"), "{}", h[0].trigger);
     }
 }

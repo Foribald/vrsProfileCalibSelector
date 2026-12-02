@@ -14,6 +14,7 @@ use tray_icon::{
 pub const TOOLTIP: &str = "VRS Profile & Calibration Selector";
 
 const ID_OPEN: &str = "open";
+const ID_HISTORY: &str = "history";
 const ID_PAUSE: &str = "pause";
 const ID_RESUME: &str = "resume";
 const ID_EXIT: &str = "exit";
@@ -22,6 +23,8 @@ const ID_EXIT: &str = "exit";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     OpenSettings,
+    /// Open the window on the History page.
+    OpenHistory,
     Pause,
     Resume,
     Exit,
@@ -31,6 +34,7 @@ pub enum TrayAction {
 pub fn action_for_id(id: &str) -> Option<TrayAction> {
     match id {
         ID_OPEN => Some(TrayAction::OpenSettings),
+        ID_HISTORY => Some(TrayAction::OpenHistory),
         ID_PAUSE => Some(TrayAction::Pause),
         ID_RESUME => Some(TrayAction::Resume),
         ID_EXIT => Some(TrayAction::Exit),
@@ -65,12 +69,14 @@ impl Tray {
         let (tx, rx) = unbounded();
 
         let open = MenuItem::with_id(MenuId::new(ID_OPEN), "Open settings", true, None);
+        let history = MenuItem::with_id(MenuId::new(ID_HISTORY), "Change history", true, None);
         let (pause_on, resume_on) = menu_enabled(false);
         let pause = MenuItem::with_id(MenuId::new(ID_PAUSE), "Pause", pause_on, None);
         let resume = MenuItem::with_id(MenuId::new(ID_RESUME), "Resume", resume_on, None);
         let exit = MenuItem::with_id(MenuId::new(ID_EXIT), "Exit", true, None);
         let menu = Menu::new();
         menu.append(&open)?;
+        menu.append(&history)?;
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&pause)?;
         menu.append(&resume)?;
@@ -144,6 +150,7 @@ mod tests {
     #[test]
     fn menu_ids_map_to_actions() {
         assert_eq!(action_for_id("open"), Some(TrayAction::OpenSettings));
+        assert_eq!(action_for_id("history"), Some(TrayAction::OpenHistory));
         assert_eq!(action_for_id("pause"), Some(TrayAction::Pause));
         assert_eq!(action_for_id("resume"), Some(TrayAction::Resume));
         assert_eq!(action_for_id("exit"), Some(TrayAction::Exit));

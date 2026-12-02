@@ -67,6 +67,8 @@ pub mod icon {
     pub const LAYERS: &str = "\u{E53B}";
     pub const PAUSE: &str = "\u{E034}";
     pub const PLAY: &str = "\u{E037}";
+    pub const HISTORY: &str = "\u{E889}";
+    pub const DOWNLOAD: &str = "\u{F090}";
 }
 
 fn family(name: &str) -> FontFamily {
@@ -368,6 +370,18 @@ pub fn active_pill(ui: &mut Ui) {
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new("Active").font(label_sm()).color(ON_ACCENT));
+        });
+}
+
+/// A small outlined pill in `fg` (e.g. the Auto / Manual mode in the history).
+pub fn tag(ui: &mut Ui, text: &str, fg: Color32) {
+    Frame::new()
+        .fill(fg.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).font(label_sm()).color(fg));
         });
 }
 

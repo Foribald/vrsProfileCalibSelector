@@ -76,18 +76,18 @@ impl WheelbaseBackend for MockBackend {
         })
     }
 
-    fn apply_profile(&mut self, name: &str) -> Result<(), VrsError> {
+    fn apply_profile(&mut self, name: &str) -> Result<bool, VrsError> {
         self.require_connected()?;
         let idx = MOCK_PROFILES
             .iter()
             .position(|n| *n == name)
             .ok_or_else(|| VrsError::ProfileNotFound(name.to_string()))?;
         if idx == self.current {
-            return Ok(());
+            return Ok(false);
         }
         self.maybe_fail()?;
         self.current = idx;
-        Ok(())
+        Ok(true)
     }
 
     fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
@@ -101,18 +101,18 @@ impl WheelbaseBackend for MockBackend {
         })
     }
 
-    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<bool, VrsError> {
         self.require_connected()?;
         let idx = MOCK_CALIBRATION_PROFILES
             .iter()
             .position(|n| *n == name)
             .ok_or_else(|| VrsError::CalibrationProfileNotFound(name.to_string()))?;
         if idx == self.current_calibration {
-            return Ok(());
+            return Ok(false);
         }
         self.maybe_fail()?;
         self.current_calibration = idx;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -151,8 +151,12 @@ mod tests {
     #[test]
     fn apply_profile_switches() {
         let mut m = connected();
-        m.apply_profile("Drift").unwrap();
+        assert!(m.apply_profile("Drift").unwrap(), "switched");
         assert_eq!(m.list_profiles().unwrap().current_name(), Some("Drift"));
+        assert!(
+            !m.apply_profile("Drift").unwrap(),
+            "already active: nothing written"
+        );
     }
 
     #[test]

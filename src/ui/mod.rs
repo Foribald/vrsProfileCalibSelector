@@ -113,6 +113,8 @@ pub fn handle_cli(cli: &crate::cli::Cli) -> anyhow::Result<bool> {
 // ------------------------------------------------------------------------------ open requests
 
 static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// The page the window should show when it opens or comes to the front (tray "Change history").
+static OPEN_TAB: Mutex<Option<Tab>> = Mutex::new(None);
 /// The open window's egui context (`None` while the app runs in the tray only).
 static WINDOW_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
 /// The main thread, which runs either the window or the tray-only message loop.
@@ -158,6 +160,11 @@ pub(crate) fn repaint_window() {
     {
         ctx.request_repaint();
     }
+}
+
+/// The page asked for by the tray while the window was closed (taken once).
+fn take_open_tab() -> Option<Tab> {
+    OPEN_TAB.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
 /// How a window run ended.
@@ -226,9 +233,12 @@ impl SettingsApp {
             published: initial,
             gate: PublishGate::new(Duration::from_millis(400)),
             // Demo/screenshot hook: start on a given page (e.g. VRS_UI_DEMO_TAB=calibrations).
-            tab: std::env::var("VRS_UI_DEMO_TAB")
-                .ok()
-                .and_then(|t| Tab::from_name(&t))
+            tab: take_open_tab()
+                .or_else(|| {
+                    std::env::var("VRS_UI_DEMO_TAB")
+                        .ok()
+                        .and_then(|t| Tab::from_name(&t))
+                })
                 .unwrap_or(Tab::Status),
             last_shared_paused: shared.paused,
             shared,
@@ -380,6 +390,10 @@ impl SettingsApp {
             tracing::info!("tray action: {action:?}");
             match action {
                 TrayAction::OpenSettings => self.show_window(ctx),
+                TrayAction::OpenHistory => {
+                    self.tab = Tab::History;
+                    self.show_window(ctx);
+                }
                 TrayAction::Pause => self.set_paused(true),
                 TrayAction::Resume => self.set_paused(false),
                 TrayAction::Exit => self.quit(ctx),
@@ -912,6 +926,10 @@ fn tray_loop(ctx: &UiContext, tray: &Tray) -> TrayLoopEnd {
             tracing::info!("tray action: {action:?}");
             match action {
                 TrayAction::OpenSettings => return TrayLoopEnd::OpenSettings,
+                TrayAction::OpenHistory => {
+                    *OPEN_TAB.lock().unwrap_or_else(|p| p.into_inner()) = Some(Tab::History);
+                    return TrayLoopEnd::OpenSettings;
+                }
                 TrayAction::Exit => return TrayLoopEnd::Exit,
                 TrayAction::Pause | TrayAction::Resume => {
                     let paused = action == TrayAction::Pause;

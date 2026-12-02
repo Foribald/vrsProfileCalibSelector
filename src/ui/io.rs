@@ -14,7 +14,10 @@ use super::{
     capture::spawn_task,
     logic::{SettingsDiff, diff_settings},
 };
-use crate::core::settings::Settings;
+use crate::core::{
+    history::{self, HistoryEntry},
+    settings::Settings,
+};
 
 /// A validated import waiting for the user's confirmation.
 #[derive(Debug, Clone)]
@@ -46,6 +49,7 @@ pub struct IoState {
 }
 
 pub const EXPORT_FILE_NAME: &str = "VrsProfileCalibSelector-settings.json";
+pub const HISTORY_FILE_NAME: &str = "VrsProfileCalibSelector-history.json";
 
 /// Write `settings` to `path` (atomic). Used for **export**.
 pub fn export_to(settings: &Settings, path: &Path) -> Result<(), String> {
@@ -80,6 +84,23 @@ impl IoState {
                 .save_file()?;
             Some(
                 export_to(&settings, &path)
+                    .map(|()| path)
+                    .map_err(|e| format!("Export failed: {e}")),
+            )
+        });
+        self.jobs.push(Job::Export(rx));
+    }
+
+    /// "Export JSON" on the History page: the changes as shown (newest first).
+    pub fn start_history_export(&mut self, ctx: &egui::Context, changes: Vec<HistoryEntry>) {
+        let rx = spawn_task(ctx.clone(), move || {
+            let path = rfd::FileDialog::new()
+                .set_title("Export change history")
+                .set_file_name(HISTORY_FILE_NAME)
+                .add_filter("JSON", &["json"])
+                .save_file()?;
+            Some(
+                history::save_to(&changes, &path)
                     .map(|()| path)
                     .map_err(|e| format!("Export failed: {e}")),
             )

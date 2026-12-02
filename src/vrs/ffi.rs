@@ -293,7 +293,7 @@ impl WheelbaseBackend for SdkBackend {
         self.read_profiles(dev)
     }
 
-    fn apply_profile(&mut self, name: &str) -> Result<(), VrsError> {
+    fn apply_profile(&mut self, name: &str) -> Result<bool, VrsError> {
         let dev = self.dev()?;
         self.load(dev)?;
         let list = self.read_profiles(dev)?;
@@ -303,7 +303,7 @@ impl WheelbaseBackend for SdkBackend {
             .position(|n| n == name)
             .ok_or_else(|| VrsError::ProfileNotFound(name.to_string()))?;
         if idx == list.current {
-            return Ok(());
+            return Ok(false);
         }
         let mut accepted = self
             .sdk
@@ -322,7 +322,8 @@ impl WheelbaseBackend for SdkBackend {
                 "SetCurrentProfile({idx}) was refused twice"
             )));
         }
-        self.update(dev)
+        self.update(dev)?;
+        Ok(true)
     }
 
     fn list_calibration_profiles(&mut self) -> Result<ProfileList, VrsError> {
@@ -332,7 +333,7 @@ impl WheelbaseBackend for SdkBackend {
         self.read_calibration_profiles(dev)
     }
 
-    fn apply_calibration_profile(&mut self, name: &str) -> Result<(), VrsError> {
+    fn apply_calibration_profile(&mut self, name: &str) -> Result<bool, VrsError> {
         let dev = self.dev()?;
         // Fresh state first: the "already active" check and the UpdateSettingsSync below must
         // not work on (and write back) a stale cache.
@@ -345,7 +346,7 @@ impl WheelbaseBackend for SdkBackend {
             .position(|n| n == name)
             .ok_or_else(|| VrsError::CalibrationProfileNotFound(name.to_string()))?;
         if idx == cals.current {
-            return Ok(());
+            return Ok(false);
         }
         let ok = self
             .sdk
@@ -358,7 +359,8 @@ impl WheelbaseBackend for SdkBackend {
         }
         // VERIFY on the rig: the Config Tool only calls UpdateSettingsSync from its update timer,
         // so this may be redundant. It is harmless and makes the selection take effect for sure.
-        self.update(dev)
+        self.update(dev)?;
+        Ok(true)
     }
 }
 
@@ -593,7 +595,7 @@ mod tests {
     fn apply_profile_switches_and_updates() {
         let (fake, mut b) = connected();
         fake.state().log.clear();
-        b.apply_profile("Rally").unwrap();
+        assert!(b.apply_profile("Rally").unwrap(), "switched");
         assert_eq!(fake.state().current, 2);
         assert_eq!(fake.state().log, ["load(1)", "set_profile(2)", "update(1)"]);
     }
@@ -602,7 +604,7 @@ mod tests {
     fn apply_active_profile_writes_nothing() {
         let (fake, mut b) = connected();
         fake.state().log.clear();
-        b.apply_profile("GT3").unwrap();
+        assert!(!b.apply_profile("GT3").unwrap(), "already active");
         assert_eq!(fake.state().log, ["load(1)"]);
     }
 

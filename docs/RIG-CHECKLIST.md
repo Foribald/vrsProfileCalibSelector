@@ -33,7 +33,8 @@ technical list, with what each failure means, is in `docs/sdk-findings.md` §7.
 
 ## C. The app itself
 
-Start it normally (double-click). The settings window opens and a tray icon appears.
+Start it normally (double-click). The settings window opens and a tray icon appears. The
+window, taskbar, tray and exe all show the new wheel icon.
 
 1. **Status tab** (opens first): "Wheel base connected" within a few seconds, the active profile and
    calibration shown in large type. Clicking another profile or calibration switches to it.
@@ -70,6 +71,14 @@ Start it normally (double-click). The settings window opens and a tray icon appe
    auto profile off: the log says "not watching for games".
 9. **Auto calibration:** switch it on and add a rule per rim. Swap rims: the matching calibration is
    applied within about 4 s.
+9a. **Silent when nothing changes:** with auto calibration on and the rim's calibration already
+   active, restart the app (or switch the wheel base off and on): no "✓ Calibration" frame appears
+   and the log says "already active ... nothing to change". Select another calibration with the
+   button, restart: now the frame appears and the calibration is switched back.
+9c. **History:** the History page (and tray → Change history) lists each change with Auto or
+   Manual and its trigger ("iRacing started", the rim's name, "Button or key", "Settings
+   window"). Export JSON writes a file with the same entries. After a restart the list is still
+   there.
 9b. **Raw input (event-driven buttons):** every bound wheel/button-box button and keyboard key opens
    the overlay as before, also while the game has focus. Existing bindings keep working (same
    button numbers). Note: a button held down while the app starts fires once on its first report.

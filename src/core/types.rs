@@ -159,13 +159,15 @@ pub enum VrsReply {
     Profiles(Result<ProfileList, String>),
     /// The calibration profiles stored on the wheel base (`current` = the active one).
     CalibrationProfiles(Result<ProfileList, String>),
+    /// `Ok(true)`: switched; `Ok(false)`: it was already the active one (nothing written).
     ProfileApplied {
         name: String,
-        result: Result<(), String>,
+        result: Result<bool, String>,
     },
+    /// Like `ProfileApplied`.
     CalibrationApplied {
         name: String,
-        result: Result<(), String>,
+        result: Result<bool, String>,
     },
 }
 
@@ -278,4 +280,6 @@ pub struct SharedState {
     /// A change sent to the wheel base and not confirmed yet (the window shows a spinner on it
     /// and blocks other clicks until then).
     pub applying: Option<(SelectorKind, String)>,
+    /// The last changes, newest first (see `core::history`).
+    pub history: std::sync::Arc<Vec<super::history::HistoryEntry>>,
 }

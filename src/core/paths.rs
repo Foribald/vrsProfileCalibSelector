@@ -32,6 +32,11 @@ pub fn state_path() -> PathBuf {
     config_dir().join("state.json")
 }
 
+/// The last profile and calibration changes, kept next to the settings.
+pub fn history_path() -> PathBuf {
+    config_dir().join("history.json")
+}
+
 pub fn logs_dir() -> PathBuf {
     local_data_dir().join("logs")
 }
