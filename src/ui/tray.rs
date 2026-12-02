@@ -11,7 +11,7 @@ use std::cell::RefCell;
 
 use crossbeam_channel::{Receiver, unbounded};
 use tray_icon::{
-    MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
 
@@ -81,6 +81,11 @@ pub fn tooltip(s: &TrayState) -> String {
     )
 }
 
+/// A left click (on release) opens the settings window; right click shows the menu instead.
+pub fn click_opens_settings(button: MouseButton, state: MouseButtonState) -> bool {
+    button == MouseButton::Left && state == MouseButtonState::Up
+}
+
 /// Which of the Pause / Resume items is enabled: `(pause_enabled, resume_enabled)`.
 pub fn menu_enabled(paused: bool) -> (bool, bool) {
     (!paused, paused)
@@ -119,6 +124,8 @@ impl Tray {
         let icon = tray_icon::Icon::from_rgba(rgba, w, h)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            // Left click opens the window (below); only right click shows the menu.
+            .with_menu_on_left_click(false)
             .with_tooltip(tooltip(&TrayState::default()))
             .with_icon(icon)
             .build()?;
@@ -134,10 +141,12 @@ impl Tray {
             })));
         }
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if let TrayIconEvent::DoubleClick {
-                button: MouseButton::Left,
+            if let TrayIconEvent::Click {
+                button,
+                button_state,
                 ..
             } = event
+                && click_opens_settings(button, button_state)
             {
                 let _ = tx.send(TrayAction::OpenSettings);
                 super::wake_ui();
@@ -203,6 +212,15 @@ pub fn app_icon(size: u32) -> (Vec<u8>, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_left_click_release_opens_settings() {
+        use MouseButtonState::{Down, Up};
+        assert!(click_opens_settings(MouseButton::Left, Up));
+        assert!(!click_opens_settings(MouseButton::Left, Down));
+        assert!(!click_opens_settings(MouseButton::Right, Up));
+        assert!(!click_opens_settings(MouseButton::Middle, Up));
+    }
 
     #[test]
     fn menu_ids_map_to_actions() {

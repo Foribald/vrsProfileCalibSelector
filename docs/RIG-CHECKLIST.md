@@ -48,7 +48,7 @@ window, taskbar, tray and exe all show the new wheel icon.
 1c. **Click a profile card:** the card shows "Applying" with a spinner and the other cards cannot be
    clicked; then it becomes Active without moving the mouse.
 1b. **General tab:** "Closing the window keeps the app running in the tray" is ticked. Close the
-   window with X: the app stays in the tray (double-click the tray icon to reopen). Untick it, close
+   window with X: the app stays in the tray (left-click the tray icon to reopen; right-click shows the menu). Untick it, close
    again: the app exits. Tick it again afterwards.
 2. **Devices tab:** your button box / rims are listed. Tick the ones you use. Use "Identify by pressing a
    button" if one is missing.
