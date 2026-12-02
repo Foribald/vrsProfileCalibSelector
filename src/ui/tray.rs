@@ -1,9 +1,13 @@
-//! Tray icon: Open settings, Pause/Resume buttons, Exit. Closing the window hides it.
+//! Tray icon: Open settings, Change history, Pause/Resume buttons, Exit. Closing the window
+//! hides it. The tooltip shows whether the wheel base is online and the active profile and
+//! calibration.
 //! **Owner: Agent D.**
 //!
 //! `tray-icon` delivers menu clicks through global handlers. We forward them into a channel and
 //! wake the main thread ([`super::wake_ui`]): the settings window's loop while it is open, the
 //! tray-only message loop while it is closed. Whoever owns the main thread drains [`Tray::drain`].
+
+use std::cell::RefCell;
 
 use crossbeam_channel::{Receiver, unbounded};
 use tray_icon::{
@@ -11,7 +15,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
 
-pub const TOOLTIP: &str = "VRS Profile & Calibration Selector";
+use crate::core::types::SharedState;
 
 const ID_OPEN: &str = "open";
 const ID_HISTORY: &str = "history";
@@ -42,13 +46,39 @@ pub fn action_for_id(id: &str) -> Option<TrayAction> {
     }
 }
 
-/// Tooltip text for the current state.
-pub fn tooltip(paused: bool) -> String {
-    if paused {
-        format!("{TOOLTIP} (paused)")
+/// What the tooltip shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrayState {
+    pub connected: bool,
+    pub paused: bool,
+    pub profile: Option<String>,
+    pub calibration: Option<String>,
+}
+
+/// Longest profile / calibration name shown in full (Windows cuts tooltips at 127 UTF-16 units).
+const NAME_CHARS: usize = 32;
+
+/// Three lines: a coloured dot with online/offline (and "paused"), the profile, the calibration.
+pub fn tooltip(s: &TrayState) -> String {
+    let (dot, status) = if s.connected {
+        ("\u{1F7E2}", "Wheel base online")
     } else {
-        TOOLTIP.to_string()
-    }
+        ("\u{1F534}", "Wheel base offline")
+    };
+    let paused = if s.paused { " (paused)" } else { "" };
+    let name = |n: &Option<String>| match n.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() && n.chars().count() > NAME_CHARS => {
+            let cut: String = n.chars().take(NAME_CHARS - 1).collect();
+            format!("{cut}\u{2026}")
+        }
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => "\u{2014}".to_string(),
+    };
+    format!(
+        "{dot} {status}{paused}\nProfile: {}\nCalibration: {}",
+        name(&s.profile),
+        name(&s.calibration)
+    )
 }
 
 /// Which of the Pause / Resume items is enabled: `(pause_enabled, resume_enabled)`.
@@ -61,6 +91,8 @@ pub struct Tray {
     pause: MenuItem,
     resume: MenuItem,
     rx: Receiver<TrayAction>,
+    /// What the tooltip shows now (it is only set again when this changes).
+    state: RefCell<TrayState>,
 }
 
 impl Tray {
@@ -87,7 +119,7 @@ impl Tray {
         let icon = tray_icon::Icon::from_rgba(rgba, w, h)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip(TOOLTIP)
+            .with_tooltip(tooltip(&TrayState::default()))
             .with_icon(icon)
             .build()?;
 
@@ -117,6 +149,7 @@ impl Tray {
             pause,
             resume,
             rx,
+            state: RefCell::new(TrayState::default()),
         })
     }
 
@@ -130,7 +163,31 @@ impl Tray {
         let (pause_on, resume_on) = menu_enabled(paused);
         self.pause.set_enabled(pause_on);
         self.resume.set_enabled(resume_on);
-        let _ = self.icon.set_tooltip(Some(tooltip(paused)));
+        self.update(|s| s.paused = paused);
+    }
+
+    /// Show the wheel base state (online, active profile and calibration) in the tooltip.
+    pub fn show_wheel_base(&self, shared: &SharedState) {
+        let current = |list: &Option<crate::core::types::ProfileList>| {
+            list.as_ref()
+                .and_then(|l| l.current_name().map(str::to_owned))
+        };
+        let profile = current(&shared.profiles);
+        let calibration = current(&shared.calibration_profiles);
+        self.update(|s| {
+            s.connected = shared.vrs_connected;
+            s.profile = profile;
+            s.calibration = calibration;
+        });
+    }
+
+    fn update(&self, change: impl FnOnce(&mut TrayState)) {
+        let mut state = self.state.borrow_mut();
+        let before = state.clone();
+        change(&mut state);
+        if *state != before {
+            let _ = self.icon.set_tooltip(Some(tooltip(&state)));
+        }
     }
 }
 
@@ -161,8 +218,38 @@ mod tests {
     fn pause_and_resume_are_exclusive() {
         assert_eq!(menu_enabled(false), (true, false));
         assert_eq!(menu_enabled(true), (false, true));
-        assert!(tooltip(true).contains("paused"));
-        assert!(!tooltip(false).contains("paused"));
+    }
+
+    #[test]
+    fn the_tooltip_shows_the_wheel_base_on_three_lines() {
+        let offline = tooltip(&TrayState::default());
+        assert_eq!(
+            offline,
+            "\u{1F534} Wheel base offline\nProfile: \u{2014}\nCalibration: \u{2014}"
+        );
+        let online = tooltip(&TrayState {
+            connected: true,
+            paused: true,
+            profile: Some("iRacing GT3".into()),
+            calibration: Some("F28 rim".into()),
+        });
+        assert_eq!(
+            online.lines().collect::<Vec<_>>(),
+            [
+                "\u{1F7E2} Wheel base online (paused)",
+                "Profile: iRacing GT3",
+                "Calibration: F28 rim"
+            ]
+        );
+        // The longest possible text still fits the 127 UTF-16 units Windows keeps.
+        let long = tooltip(&TrayState {
+            connected: false,
+            paused: true,
+            profile: Some("P".repeat(200)),
+            calibration: Some("C".repeat(200)),
+        });
+        assert!(long.encode_utf16().count() <= 127, "{}", long.len());
+        assert!(long.contains('\u{2026}'));
     }
 
     #[test]

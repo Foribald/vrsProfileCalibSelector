@@ -44,7 +44,8 @@ pub struct Hooks {
     pub watch_keys: WatchKeys,
     /// The settings changed: the detect thread re-reads them (it is not woken otherwise).
     pub settings_changed: Box<dyn Fn() + Send>,
-    /// The shared state changed: the open window repaints (it is not woken otherwise).
+    /// The shared state changed: the open window repaints, or the tray-only loop updates the
+    /// tray tooltip (neither is woken otherwise).
     pub shared_changed: Box<dyn Fn() + Send>,
 }
 
@@ -58,7 +59,7 @@ impl Hooks {
             history_path: Some(super::paths::history_path()),
             watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
             settings_changed: Box::new(crate::auto::notify_settings_changed),
-            shared_changed: Box::new(crate::ui::repaint_window),
+            shared_changed: Box::new(crate::ui::wake_ui),
         }
     }
 }

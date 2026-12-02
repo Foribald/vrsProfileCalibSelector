@@ -93,6 +93,10 @@ window, taskbar, tray and exe all show the new wheel icon.
 13. **Second launch:** start the exe again while it runs: the existing window comes to the front, no
     second copy.
 14. **Pause:** tray menu → Pause: buttons and auto rules do nothing. Resume restores them.
+14b. **Tray tooltip:** hover the tray icon: three lines, a green (online) or red (offline) dot
+   with "Wheel base online/offline", then "Profile: …" and "Calibration: …". Switch the wheel base
+   off with the window closed: the tooltip turns red without opening the window. If the dot shows
+   without colour, tell me.
 15. **Config Tool open at the same time:** with the Config Tool or VRS ONE open, button switching still
     works (they do not refresh their display until reopened; that is expected).
 16. **Game as administrator:** if a game runs elevated, check the buttons still work. If not, run the app

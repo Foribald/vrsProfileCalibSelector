@@ -363,6 +363,9 @@ impl SettingsApp {
         if let Ok(s) = self.ui.shared.read() {
             self.shared = s.clone();
         }
+        if let Some(t) = &self.tray {
+            t.show_wheel_base(&self.shared);
+        }
         if self.shared.paused != self.last_shared_paused {
             self.last_shared_paused = self.shared.paused;
             self.paused = self.shared.paused;
@@ -603,141 +606,159 @@ impl SettingsApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(ui.available_height());
+                // Everything scrolls when the window is too short for it (small window, high
+                // display scaling); otherwise the hardware card sits at the bottom.
+                let viewport_h = ui.available_height();
+                // A visible bar (only when it overflows) so it is clear the rail scrolls.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                egui::ScrollArea::vertical()
+                    .id_salt("rail_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let top = ui.cursor().top();
 
-                // Brand header with the hardware status dot.
-                ui.horizontal(|ui| {
-                    let texture = self.brand.get_or_insert_with(|| {
-                        let (rgba, w, h) = tray::app_icon(64);
-                        ctx.load_texture(
-                            "brand",
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [w as usize, h as usize],
-                                &rgba,
-                            ),
-                            egui::TextureOptions::LINEAR,
-                        )
-                    });
-                    ui.add(
-                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(texture))
-                            .fit_to_exact_size(egui::vec2(36.0, 36.0))
-                            .corner_radius(18),
-                    );
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(
-                            RichText::new("VRS")
-                                .font(theme::title_lg())
-                                .color(ON_SURFACE),
-                        );
-                        ui.label(theme::muted("DirectForce Pro"));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::dot(ui, if connected { TEAL } else { ERROR }, 5.0);
-                    });
-                });
-                ui.add_space(16.0);
-
-                // Highlight action.
-                let label = if self.paused {
-                    format!("{}  Resume Switching", theme::icon::PLAY)
-                } else {
-                    format!("{}  Pause Switching", theme::icon::PAUSE)
-                };
-                let width = ui.available_width();
-                if theme::primary_button(ui, &label, width)
-                    .on_hover_text("Pause or resume the wheel buttons and the auto rules")
-                    .clicked()
-                {
-                    self.set_paused(!self.paused);
-                }
-                ui.add_space(16.0);
-
-                // Pill navigation.
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for tab in Tab::ALL {
-                    let count = match tab {
-                        Tab::Profiles => self.draft.profile_list.len(),
-                        Tab::Calibrations => self.draft.calibration_list.len(),
-                        Tab::Buttons => self.draft.bindings.len(),
-                        _ => 0,
-                    };
-                    let badge = (count > 0).then(|| count.to_string());
-                    if theme::nav_item(ui, self.tab == tab, tab.icon(), tab.title(), badge)
-                        .clicked()
-                    {
-                        self.tab = tab;
-                    }
-                }
-
-                // Hardware status card, pushed to the bottom of the rail.
-                let spare = ui.available_height() - self.rail_card_h;
-                if spare > 0.0 {
-                    ui.add_space(spare);
-                }
-                {
-                    let card = egui::Frame::new()
-                        .fill(SURFACE_CONTAINER)
-                        .corner_radius(16)
-                        .stroke(egui::Stroke::new(1.0, OUTLINE_VARIANT.gamma_multiply(0.3)))
-                        .inner_margin(16)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                theme::status_badge(
-                                    ui,
-                                    connected,
-                                    if connected {
-                                        "Wheel Base Connected"
-                                    } else {
-                                        "Wheel Base Offline"
-                                    },
-                                );
-                                let dash = "\u{2014}".to_string();
-                                let profile = self
-                                    .shared
-                                    .profiles
-                                    .as_ref()
-                                    .and_then(|p| p.current_name().map(str::to_string))
-                                    .unwrap_or_else(|| dash.clone());
-                                let calibration = self
-                                    .shared
-                                    .calibration_profiles
-                                    .as_ref()
-                                    .and_then(|p| p.current_name().map(str::to_string))
-                                    .unwrap_or_else(|| dash.clone());
-                                theme::kv_row(
-                                    ui,
-                                    "Profile",
-                                    theme::mono(profile).color(ON_SURFACE),
-                                );
-                                theme::kv_row(
-                                    ui,
-                                    "Calibration",
-                                    theme::mono(calibration).color(ON_SURFACE),
-                                );
-                                use crate::core::settings::BindingAction;
-                                for (label, action) in [
-                                    ("Profile Button", BindingAction::Profile),
-                                    ("Calibration Button", BindingAction::Calibration),
-                                ] {
-                                    let (short, full) =
-                                        logic::binding_summary(&self.draft.bindings, action);
-                                    theme::kv_row_tip(
-                                        ui,
-                                        label,
-                                        theme::mono(short).color(PRIMARY),
-                                        &full,
-                                    );
-                                }
+                        // Brand header with the hardware status dot.
+                        ui.horizontal(|ui| {
+                            let texture = self.brand.get_or_insert_with(|| {
+                                let (rgba, w, h) = tray::app_icon(64);
+                                ctx.load_texture(
+                                    "brand",
+                                    egui::ColorImage::from_rgba_unmultiplied(
+                                        [w as usize, h as usize],
+                                        &rgba,
+                                    ),
+                                    egui::TextureOptions::LINEAR,
+                                )
                             });
+                            ui.add(
+                                egui::Image::from_texture(egui::load::SizedTexture::from_handle(
+                                    texture,
+                                ))
+                                .fit_to_exact_size(egui::vec2(36.0, 36.0))
+                                .corner_radius(18),
+                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(
+                                    RichText::new("VRS")
+                                        .font(theme::title_lg())
+                                        .color(ON_SURFACE),
+                                );
+                                ui.label(theme::muted("DirectForce Pro"));
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    theme::dot(ui, if connected { TEAL } else { ERROR }, 5.0);
+                                },
+                            );
                         });
-                    let height = card.response.rect.height();
-                    if (height - self.rail_card_h).abs() > 0.5 {
-                        self.rail_card_h = height;
-                        ui.ctx().request_repaint();
-                    }
-                }
+                        ui.add_space(16.0);
+
+                        // Highlight action.
+                        let label = if self.paused {
+                            format!("{}  Resume Switching", theme::icon::PLAY)
+                        } else {
+                            format!("{}  Pause Switching", theme::icon::PAUSE)
+                        };
+                        let width = ui.available_width();
+                        if theme::primary_button(ui, &label, width)
+                            .on_hover_text("Pause or resume the wheel buttons and the auto rules")
+                            .clicked()
+                        {
+                            self.set_paused(!self.paused);
+                        }
+                        ui.add_space(16.0);
+
+                        // Pill navigation.
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for tab in Tab::ALL {
+                            let count = match tab {
+                                Tab::Profiles => self.draft.profile_list.len(),
+                                Tab::Calibrations => self.draft.calibration_list.len(),
+                                Tab::Buttons => self.draft.bindings.len(),
+                                _ => 0,
+                            };
+                            let badge = (count > 0).then(|| count.to_string());
+                            if theme::nav_item(ui, self.tab == tab, tab.icon(), tab.title(), badge)
+                                .clicked()
+                            {
+                                self.tab = tab;
+                            }
+                        }
+
+                        // Hardware status card, pushed to the bottom of the rail when there is room.
+                        let spare = viewport_h - (ui.cursor().top() - top) - self.rail_card_h;
+                        if spare > 0.0 {
+                            ui.add_space(spare);
+                        }
+                        {
+                            let card = egui::Frame::new()
+                                .fill(SURFACE_CONTAINER)
+                                .corner_radius(16)
+                                .stroke(egui::Stroke::new(1.0, OUTLINE_VARIANT.gamma_multiply(0.3)))
+                                .inner_margin(16)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        theme::status_badge(
+                                            ui,
+                                            connected,
+                                            if connected {
+                                                "Wheel Base Connected"
+                                            } else {
+                                                "Wheel Base Offline"
+                                            },
+                                        );
+                                        let dash = "\u{2014}".to_string();
+                                        let profile = self
+                                            .shared
+                                            .profiles
+                                            .as_ref()
+                                            .and_then(|p| p.current_name().map(str::to_string))
+                                            .unwrap_or_else(|| dash.clone());
+                                        let calibration = self
+                                            .shared
+                                            .calibration_profiles
+                                            .as_ref()
+                                            .and_then(|p| p.current_name().map(str::to_string))
+                                            .unwrap_or_else(|| dash.clone());
+                                        theme::kv_row(
+                                            ui,
+                                            "Profile",
+                                            theme::mono(profile).color(ON_SURFACE),
+                                        );
+                                        theme::kv_row(
+                                            ui,
+                                            "Calibration",
+                                            theme::mono(calibration).color(ON_SURFACE),
+                                        );
+                                        use crate::core::settings::BindingAction;
+                                        for (label, action) in [
+                                            ("Profile Button", BindingAction::Profile),
+                                            ("Calibration Button", BindingAction::Calibration),
+                                        ] {
+                                            let (short, full) = logic::binding_summary(
+                                                &self.draft.bindings,
+                                                action,
+                                            );
+                                            theme::kv_row_tip(
+                                                ui,
+                                                label,
+                                                theme::mono(short).color(PRIMARY),
+                                                &full,
+                                            );
+                                        }
+                                    });
+                                });
+                            let height = card.response.rect.height();
+                            if (height - self.rail_card_h).abs() > 0.5 {
+                                self.rail_card_h = height;
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    });
             });
     }
 
@@ -921,6 +942,10 @@ fn tray_loop(ctx: &UiContext, tray: &Tray) -> TrayLoopEnd {
     loop {
         if SHOW_REQUESTED.swap(false, Ordering::SeqCst) {
             return TrayLoopEnd::OpenSettings;
+        }
+        // Woken by every engine state change (see `wake_ui`), so the tooltip stays current.
+        if let Ok(shared) = ctx.shared.read() {
+            tray.show_wheel_base(&shared);
         }
         for action in tray.drain() {
             tracing::info!("tray action: {action:?}");
