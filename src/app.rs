@@ -186,8 +186,8 @@ fn run_app(cli: &Cli, settings_path: PathBuf, mut settings: Settings) -> anyhow:
     ui_result
 }
 
-/// Keeps the device list in the window up to date and makes WinMM (buttons, wheel presence) see
-/// controllers plugged in after start. Driven by Windows' device notifications; falls back to
+/// Keeps the device list in the window up to date (and WinMM, when in use, see
+/// `input::winmm_in_use`) for controllers plugged in after start. Driven by Windows' device notifications; falls back to
 /// polling if they are unavailable.
 fn run_discovery(
     shared: &Arc<RwLock<SharedState>>,
@@ -262,12 +262,14 @@ fn run_discovery(
         let changed = connected_before
             .as_ref()
             .is_some_and(|before| *before != connected_signatures(&devices));
-        // WinMM (the device list's "Seen by WinMM") only sees a new controller after a reload.
+        // WinMM, when in use (not in the app, see `input::winmm_in_use`), only sees a new
+        // controller after a reload.
         if hotplug || changed || force_reload {
-            tracing::info!("controllers changed; reloading the joystick list");
-            input::reload_joysticks();
-            // The list above is WinMM's view from before the reload: take it again.
-            devices = input::discover_devices();
+            tracing::info!("controllers changed");
+            if input::reload_joysticks() {
+                // The list above is WinMM's view from before the reload: take it again.
+                devices = input::discover_devices();
+            }
         }
         force_reload = false;
         let connected = connected_signatures(&devices);

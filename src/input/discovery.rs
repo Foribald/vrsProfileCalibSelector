@@ -226,8 +226,14 @@ pub fn merge(
 // --------------------------------------------------------------------------- hardware part
 
 /// All devices from every discovery source, merged and de-duplicated.
+/// WinMM only when it is in use (`input::winmm_in_use`); hidapi sees every connected controller.
 pub fn discover() -> Vec<DiscoveredDevice> {
-    merge(&hid_entries(), &registry_entries(), &winmm_entries())
+    let winmm = if super::winmm_in_use() {
+        winmm_entries()
+    } else {
+        Vec::new()
+    };
+    merge(&hid_entries(), &registry_entries(), &winmm)
 }
 
 /// Connected HID game controllers (hidapi).
@@ -269,7 +275,12 @@ pub fn registry_entries() -> Vec<RegistryEntry> {
 
 /// Joystick slots currently reported by WinMM.
 pub fn winmm_entries() -> Vec<WinmmEntry> {
-    winmm::scan_slots(&mut winmm::Win32Joy)
+    // Like every WinMM scan: not in the middle of a reload (slots may be renumbered).
+    let slots = {
+        let _guard = winmm::joystick_lock();
+        winmm::scan_slots(&mut winmm::Win32Joy)
+    };
+    slots
         .into_iter()
         .map(|(_, caps)| WinmmEntry {
             vid: caps.vid,

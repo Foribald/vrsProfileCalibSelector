@@ -25,9 +25,16 @@ use crate::{
 ///
 /// The thread exits when the receiving side of `events` is gone (checked on the next press) or
 /// when [`stop_input_thread`] is called.
+///
+/// From then on this process no longer uses WinMM ([`winmm_in_use`]), even before the thread
+/// is up or if raw input fails.
 pub fn spawn_input_thread(events: Sender<EngineEvent>) -> std::thread::JoinHandle<()> {
+    WINMM_OFF.store(true, Ordering::SeqCst);
     rawinput::spawn(events)
 }
+
+/// Set by [`spawn_input_thread`]: the app reads controllers through raw input only.
+static WINMM_OFF: AtomicBool = AtomicBool::new(false);
 
 /// Ask the thread from [`spawn_input_thread`] to exit; join its handle afterwards.
 pub fn stop_input_thread() {
@@ -54,6 +61,10 @@ pub fn capture_next_button(
     // Normally the presses come from the raw-input events (no polling).
     if rawinput::running() {
         return rawinput::capture(timeout, cancel);
+    }
+    // The app without raw input (failed to start): no WinMM fallback, see `winmm_in_use`.
+    if !winmm_in_use() {
+        return None;
     }
     // Fallback when the input thread is not running (command-line tools).
     winmm::reload_joysticks();
@@ -136,6 +147,10 @@ pub fn connected_signatures() -> Vec<DeviceSignature> {
     if let Some(list) = rawinput::connected() {
         return list;
     }
+    // The app without raw input (failed to start): no WinMM fallback, see `winmm_in_use`.
+    if !winmm_in_use() {
+        return Vec::new();
+    }
     // Controllers only change when one is plugged in or removed, which reloads the joystick list
     // (new generation). Re-read anyway every 30 s as a safety net.
     static CACHE: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<DeviceSignature>)>> =
@@ -156,10 +171,23 @@ pub fn connected_signatures() -> Vec<DeviceSignature> {
     list
 }
 
-/// A controller was plugged in or removed (seen by the HID discovery): make WinMM, which the
-/// buttons and the wheel presence use, see it too.
-pub fn reload_joysticks() {
+/// Whether this process reads controllers through WinMM: only the command-line tools, which do
+/// not start the raw-input thread. The app itself never touches WinMM: its joysticks run on
+/// DirectInput, which reads freed memory when called while Windows adds or removes a controller
+/// (found on the rig with page heap: `joyGetPosEx` -> DINPUT.DLL, right at plug/unplug), and no
+/// lock or timing on our side can rule out a controller being plugged in during a call.
+pub fn winmm_in_use() -> bool {
+    !WINMM_OFF.load(Ordering::SeqCst)
+}
+
+/// A controller was plugged in or removed (seen by the HID discovery): make WinMM see it too, if
+/// it is in use ([`winmm_in_use`]). Returns whether the list was reloaded.
+pub fn reload_joysticks() -> bool {
+    if !winmm_in_use() {
+        return false;
+    }
     winmm::reload_joysticks();
+    true
 }
 
 /// Handles `--list-controllers` (devices plus live button numbers).

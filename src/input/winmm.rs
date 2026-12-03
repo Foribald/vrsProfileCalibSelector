@@ -38,6 +38,21 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
 static JOY_LOCK: Mutex<()> = Mutex::new(());
 static JOY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// Serialises every single WinMM joystick call, whoever makes it. WinMM's joysticks run on
+/// DirectInput, which is not safe to call from two threads while a controller is being removed:
+/// one call frees the removed device while the other still reads it (found on the rig with page
+/// heap: a read of freed memory in DINPUT.DLL under `joyGetPosEx`, which without page heap
+/// silently corrupted the heap and crashed the app later, elsewhere).
+///
+/// Lock order: [`JOY_LOCK`] (held for a whole scan or reload) before this one, never the reverse.
+static CALL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Run one WinMM joystick call while no other thread is inside WinMM's joystick code.
+fn serialized<T>(call: impl FnOnce() -> T) -> T {
+    let _guard = CALL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    call()
+}
+
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn joyConfigChanged(flags: u32) -> u32;
@@ -47,7 +62,7 @@ unsafe extern "system" {
 pub fn reload_joysticks() {
     let _guard = JOY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     // SAFETY: plain call with the only documented flag value (0).
-    let rc = unsafe { joyConfigChanged(0) };
+    let rc = serialized(|| unsafe { joyConfigChanged(0) });
     JOY_GENERATION.fetch_add(1, Ordering::SeqCst);
     tracing::info!(rc, "joystick list reloaded");
 }
@@ -232,20 +247,20 @@ impl SlotReader for Win32Joy {
             ..Default::default()
         };
         // SAFETY: `info` is a properly sized, initialised JOYINFOEX that lives for the call.
-        let status = unsafe { joyGetPosEx(slot, &mut info) };
+        let status = serialized(|| unsafe { joyGetPosEx(slot, &mut info) });
         (status == 0).then_some(info.dwButtons)
     }
 
     fn caps(&mut self, slot: u32) -> Option<SlotCaps> {
         let mut caps = JOYCAPSW::default();
         // SAFETY: `caps` is a valid JOYCAPSW and the size passed is its exact size.
-        let status = unsafe {
+        let status = serialized(|| unsafe {
             joyGetDevCapsW(
                 slot as usize,
                 &mut caps,
                 std::mem::size_of::<JOYCAPSW>() as u32,
             )
-        };
+        });
         if status != 0 {
             return None;
         }
@@ -674,6 +689,31 @@ mod tests {
         let r = capture_with(fake, Duration::from_millis(200), Duration::from_millis(5));
         t.join().unwrap();
         assert!(r.is_none());
+    }
+
+    #[test]
+    fn winmm_calls_never_overlap_across_threads() {
+        use std::sync::atomic::AtomicUsize;
+        static INSIDE: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..50 {
+                        serialized(|| {
+                            let now = INSIDE.fetch_add(1, Ordering::SeqCst) + 1;
+                            MOST.fetch_max(now, Ordering::SeqCst);
+                            std::thread::yield_now();
+                            INSIDE.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(MOST.load(Ordering::SeqCst), 1);
     }
 
     #[test]

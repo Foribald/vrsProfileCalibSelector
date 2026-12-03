@@ -940,6 +940,7 @@ pub fn run(ctx: UiContext) -> anyhow::Result<()> {
 
 /// One run of the settings window, until it closes.
 fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOutcome> {
+    tracing::info!("opening the settings window");
     let (rgba, w, h) = tray::app_icon(64);
     let viewport = egui::ViewportBuilder::default()
         .with_title("VRS Profile & Calibration Selector")
@@ -955,6 +956,10 @@ fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOu
         viewport,
         wgpu_options: wgpu_configuration(),
         run_and_return: true,
+        // Called only when eframe creates its (reused) event loop, i.e. for the first window.
+        event_loop_builder: Some(Box::new(|_| {
+            tracing::info!("settings window: creating the event loop");
+        })),
         ..Default::default()
     };
     let outcome = Rc::new(Cell::new(WindowOutcome::Exit));
@@ -963,6 +968,7 @@ fn run_window(ctx: UiContext, tray: Option<Rc<Tray>>) -> anyhow::Result<WindowOu
         "VrsProfileCalibSelector",
         options,
         Box::new(move |cc| {
+            tracing::info!("settings window: created");
             theme::apply(&cc.egui_ctx);
             // The event loop that runs this window has just registered itself for keyboard raw
             // input, which stops bound keys from reaching the input thread: take it back.
