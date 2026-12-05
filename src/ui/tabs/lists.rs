@@ -70,6 +70,7 @@ impl SettingsApp {
                 if !self.shared.vrs_connected {
                     warn_label(ui, "Wheel base not connected");
                 }
+                self.hold_notice(ui);
             });
             ui.add_space(6.0);
 
@@ -93,6 +94,8 @@ impl SettingsApp {
             let mut op: Option<ListOp> = None;
             let mut apply: Option<String> = None;
 
+            // Not right after the wheel base connected (see `core::engine::SETTLE`).
+            let can_switch = self.shared.vrs_connected && self.hold_left().is_none();
             egui::Grid::new("profiles_grid")
                 .striped(true)
                 .num_columns(5)
@@ -124,10 +127,7 @@ impl SettingsApp {
                         });
                         if !row.missing
                             && ui
-                                .add_enabled(
-                                    self.shared.vrs_connected,
-                                    egui::Button::new("Apply now").small(),
-                                )
+                                .add_enabled(can_switch, egui::Button::new("Apply now").small())
                                 .clicked()
                         {
                             apply = Some(row.name.clone());
@@ -165,15 +165,12 @@ impl SettingsApp {
                 if !self.shared.vrs_connected {
                     warn_label(ui, "Wheel base not connected");
                 }
+                self.hold_notice(ui);
             });
             ui.add_space(6.0);
 
             let reported = self.shared.calibration_profiles.clone();
-            if let Some(list) = &reported {
-                // Every calibration profile on the device is a calibration (same name), so the
-                // auto-calibration rules and the engine can refer to it.
-                logic::sync_calibrations(&mut self.draft, &list.names);
-            }
+            // (The calibrations follow this list; see `SettingsApp::process_background`.)
             // Without a device list nothing can be called "missing".
             let available: Vec<String> = match &reported {
                 Some(p) => p.names.clone(),
@@ -194,6 +191,8 @@ impl SettingsApp {
             let mut op: Option<ListOp> = None;
             let mut apply: Option<String> = None;
 
+            // Not right after the wheel base connected (see `core::engine::SETTLE`).
+            let can_switch = self.shared.vrs_connected && self.hold_left().is_none();
             egui::Grid::new("calibrations_grid")
                 .striped(true)
                 .num_columns(5)
@@ -225,10 +224,7 @@ impl SettingsApp {
                         });
                         if !row.missing
                             && ui
-                                .add_enabled(
-                                    self.shared.vrs_connected,
-                                    egui::Button::new("Apply now").small(),
-                                )
+                                .add_enabled(can_switch, egui::Button::new("Apply now").small())
                                 .on_hover_text("Select this calibration profile on the wheel base")
                                 .clicked()
                         {

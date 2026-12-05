@@ -61,6 +61,9 @@ Notes:
 - Buttons and keys come from the Windows Raw Input API (`WM_INPUT`): the app sleeps until a device
   actually reports a press, so it uses almost no CPU while you drive.
 - If a game runs as administrator, the app may need to as well to see buttons and keys.
+- For 5 seconds after the app starts and after the wheel base connects, nothing is switched: buttons
+  show "wait", the window's switch controls are disabled, and Auto Profile / Auto Calibration apply
+  their choice once the 5 seconds are over.
 - The Config Tool / VRS ONE do not refresh their display after the app switches; reopen them to see it.
 
 ## Command line

@@ -301,6 +301,28 @@ impl SettingsApp {
 
     // ---- engine plumbing
 
+    /// Time left before switching is allowed again (right after startup or after the wheel base
+    /// connected, see `core::engine::SETTLE`).
+    fn hold_left(&self) -> Option<Duration> {
+        self.shared
+            .changes_held_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .filter(|left| !left.is_zero())
+    }
+
+    /// "Wheel base just connected: switching possible in N s", while that is the case.
+    fn hold_notice(&self, ui: &mut egui::Ui) {
+        if let Some(left) = self.hold_left() {
+            tabs::warn_label(
+                ui,
+                format!(
+                    "Wheel base just connected: switching is possible in {} s",
+                    left.as_secs_f32().ceil() as u64
+                ),
+            );
+        }
+    }
+
     fn send(&self, cmd: UiCommand) {
         let _ = self.ui.events.send(EngineEvent::Ui(cmd));
     }
@@ -396,6 +418,12 @@ impl SettingsApp {
             self.published = current.clone();
             self.draft = current.clone();
             self.exe_buffers.clear();
+        }
+
+        // The calibrations follow the wheel base's calibration profiles (added and deleted ones),
+        // whichever page is open.
+        if let Some(list) = &self.shared.calibration_profiles {
+            logic::sync_calibrations(&mut self.draft, &list.names);
         }
 
         // Without the SDK nothing works: lead the user to the Config Tool path first.
@@ -884,6 +912,10 @@ impl eframe::App for SettingsApp {
         }
         if self.capture_job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        // Count down, and enable switching again when the hold after a connection ends.
+        if let Some(left) = self.hold_left() {
+            ctx.request_repaint_after(left.min(Duration::from_millis(500)));
         }
     }
 }

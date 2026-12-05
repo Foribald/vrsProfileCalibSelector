@@ -47,7 +47,15 @@ pub struct Hooks {
     /// The shared state changed: the open window repaints, or the tray-only loop updates the
     /// tray tooltip (neither is woken otherwise).
     pub shared_changed: Box<dyn Fn() + Send>,
+    /// How long changes are held back after startup and after the wheel base connects
+    /// ([`SETTLE`]; zero: no hold).
+    pub settle: Duration,
 }
+
+/// After startup and after the wheel base connects, no profile or calibration is changed for
+/// this long: the wheel base settles first. Auto-rule results wait and are applied when it
+/// ends; button presses and the window's requests are refused meanwhile.
+pub const SETTLE: Duration = Duration::from_secs(5);
 
 impl Hooks {
     /// The real thing: text-to-speech, the input layer's capture flag, the default state file.
@@ -60,6 +68,7 @@ impl Hooks {
             watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
             settings_changed: Box::new(crate::auto::notify_settings_changed),
             shared_changed: Box::new(crate::ui::wake_ui),
+            settle: SETTLE,
         }
     }
 }
@@ -104,6 +113,10 @@ pub struct Engine {
     /// (the worker answers in order).
     in_flight: VecDeque<(SelectorKind, String, Source)>,
     history: History,
+    /// Changes are held back until then (see [`SETTLE`]); `None`: no hold.
+    hold_until: Option<Instant>,
+    /// Time of the event being handled.
+    now: Instant,
 }
 
 /// Tick period while something is on screen (countdown, frame timing).
@@ -129,6 +142,9 @@ impl Engine {
             .and_then(|n| settings.calibrations.iter().find(|c| c.name == n))
             .map(|c| c.calibration_profile.clone());
         let history = History::load(hooks.history_path.clone());
+        let now = Instant::now();
+        // Startup counts like a connection: nothing changes in the first seconds.
+        let hold_until = (!hooks.settle.is_zero()).then(|| now + hooks.settle);
         let engine = Self {
             profile_sel: Selector::new(SelectorKind::Profile, timeout),
             calibration_sel: Selector::new(SelectorKind::Calibration, timeout),
@@ -151,9 +167,14 @@ impl Engine {
             status_ticks: 0,
             in_flight: VecDeque::new(),
             history,
+            hold_until,
+            now,
         };
         let changes = Arc::new(engine.history.list());
-        engine.update_shared(|s| s.history = changes);
+        engine.update_shared(|s| {
+            s.history = changes;
+            s.changes_held_until = hold_until;
+        });
         engine.sync_watched_keys();
         engine
     }
@@ -161,10 +182,12 @@ impl Engine {
     /// Run until `Shutdown` or until every sender is gone.
     ///
     /// Idle, the engine sleeps until an event arrives. Only while something is on screen (an
-    /// open list, a result frame, a held-back failure) does it tick itself every [`TICK`] to
-    /// drive the countdown and the frame timing; nothing else wakes it up.
+    /// open list, a result frame, a held-back failure) or changes are held back does it tick
+    /// itself every [`TICK`] to drive the countdown, the frame timing and the end of the hold;
+    /// nothing else wakes it up.
     pub fn run(mut self, events: Receiver<EngineEvent>) {
-        let mut next_tick: Option<Instant> = None;
+        // The startup hold needs ticks before any event arrives.
+        let mut next_tick: Option<Instant> = self.needs_tick().then(|| Instant::now() + TICK);
         loop {
             let event = match next_tick {
                 Some(due) => {
@@ -200,7 +223,10 @@ impl Engine {
 
     /// Something time-driven is going on (countdown, frame timing).
     fn needs_tick(&self) -> bool {
-        self.list_open() || self.status_ticks > 0 || self.pending_frame.is_some()
+        self.list_open()
+            || self.status_ticks > 0
+            || self.pending_frame.is_some()
+            || self.hold_until.is_some()
     }
 
     /// Keyboard keys that have a binding.
@@ -217,6 +243,8 @@ impl Engine {
 
     /// Handle one event. Returns `false` when the engine should stop.
     pub fn handle(&mut self, event: EngineEvent, now: Instant) -> bool {
+        self.now = now;
+        self.end_hold_if_due();
         match event {
             EngineEvent::Input(InputEvent::ButtonDown { device, button }) => {
                 self.on_button(&device, button, now);
@@ -308,6 +336,10 @@ impl Engine {
         self.selector(other).cancel();
         if !self.connected {
             self.fail(kind, "Wheel base not connected");
+            return;
+        }
+        if let Some(wait) = self.hold_message() {
+            self.fail(kind, &wait);
             return;
         }
         let (items, active) = self.items(kind);
@@ -406,6 +438,10 @@ impl Engine {
                     self.fail(SelectorKind::Profile, "Wheel base not connected");
                     return;
                 }
+                if let Some(wait) = self.hold_message() {
+                    self.fail(SelectorKind::Profile, &wait);
+                    return;
+                }
                 self.update_shared(|s| s.applying = Some((SelectorKind::Profile, name.clone())));
                 self.in_flight
                     .push_back((SelectorKind::Profile, name.clone(), source));
@@ -414,6 +450,10 @@ impl Engine {
             Action::ApplyCalibration(name) => {
                 if !self.connected {
                     self.fail(SelectorKind::Calibration, "Wheel base not connected");
+                    return;
+                }
+                if let Some(wait) = self.hold_message() {
+                    self.fail(SelectorKind::Calibration, &wait);
                     return;
                 }
                 let Some(cal) = self.settings.calibrations.iter().find(|c| c.name == name) else {
@@ -463,7 +503,14 @@ impl Engine {
                     self.in_flight.clear();
                 }
                 if connected && !was_connected {
-                    self.replay_deferred();
+                    // Auto-rule results that waited for the connection wait for the hold too.
+                    self.start_hold();
+                    if self.hold_until.is_none() {
+                        self.replay_deferred();
+                    }
+                }
+                if !connected {
+                    self.end_hold();
                 }
                 self.update_shared(|s| {
                     s.vrs_connected = connected;
@@ -594,7 +641,53 @@ impl Engine {
         }
     }
 
-    /// Apply what auto rules decided while the wheel base was not connected.
+    // ------------------------------------------------------------------ settle hold
+
+    /// The wheel base just connected: hold changes back for [`Hooks::settle`].
+    fn start_hold(&mut self) {
+        if self.hooks.settle.is_zero() {
+            return;
+        }
+        let until = self.now + self.hooks.settle;
+        tracing::info!(
+            "wheel base connected: no changes for {} s",
+            self.hooks.settle.as_secs()
+        );
+        self.hold_until = Some(until);
+        self.update_shared(|s| s.changes_held_until = Some(until));
+    }
+
+    fn end_hold(&mut self) {
+        if self.hold_until.take().is_some() {
+            self.update_shared(|s| s.changes_held_until = None);
+        }
+    }
+
+    /// End the hold once its time is up, then apply what auto rules decided meanwhile.
+    fn end_hold_if_due(&mut self) {
+        if self.hold_until.is_some_and(|until| self.now >= until) {
+            self.end_hold();
+            if self.connected {
+                tracing::info!("wheel base settled: changes allowed");
+                self.replay_deferred();
+            }
+        }
+    }
+
+    /// While changes are held back: what to tell the user.
+    fn hold_message(&self) -> Option<String> {
+        let left = self.hold_until?.checked_duration_since(self.now)?;
+        if left.is_zero() {
+            return None;
+        }
+        Some(format!(
+            "Wheel base just connected: wait {} s",
+            left.as_secs_f32().ceil() as u64
+        ))
+    }
+
+    /// Apply what auto rules decided while the wheel base was not connected (or during the
+    /// hold after it connected).
     fn replay_deferred(&mut self) {
         let profile = self.deferred_profile.take();
         let calibration = self.deferred_calibration.take();
@@ -669,7 +762,7 @@ impl Engine {
         }
         for action in actions {
             tracing::info!(?action, "auto rule");
-            if self.connected {
+            if self.connected && self.hold_until.is_none() {
                 let why = match event {
                     DetectEvent::GameStarted { game_id } => self.game_started_reason(game_id),
                     DetectEvent::WheelConnected(wheel) => wheel_connected_reason(wheel),
@@ -678,7 +771,8 @@ impl Engine {
                 self.apply(action, Source::Auto(why));
                 continue;
             }
-            // Not connected yet (logon) or unplugged: apply as soon as it connects.
+            // Not connected yet (logon), unplugged, or just connected (hold): apply as soon as it
+            // connects and the hold is over.
             match (action, event) {
                 (Action::ApplyProfile(p), DetectEvent::GameStarted { game_id }) => {
                     self.deferred_profile = Some((game_id.clone(), p));
@@ -703,10 +797,12 @@ impl Engine {
                 name,
                 calibration_profile,
             } => {
-                if self.connected {
-                    self.send_calibration(name, calibration_profile, Source::Window);
-                } else {
+                if !self.connected {
                     self.fail(SelectorKind::Calibration, "Wheel base not connected");
+                } else if let Some(wait) = self.hold_message() {
+                    self.fail(SelectorKind::Calibration, &wait);
+                } else {
+                    self.send_calibration(name, calibration_profile, Source::Window);
                 }
             }
             UiCommand::SetPaused(paused) => {
@@ -949,6 +1045,15 @@ mod tests {
     }
 
     fn rig_with(settings: Settings) -> Rig {
+        rig_full(settings, Duration::ZERO)
+    }
+
+    /// With the real hold after startup / connection ([`SETTLE`]).
+    fn rig_settling(settings: Settings) -> Rig {
+        rig_full(settings, SETTLE)
+    }
+
+    fn rig_full(settings: Settings, settle: Duration) -> Rig {
         let (vrs_tx, vrs) = crossbeam_channel::unbounded();
         let (overlay_tx, overlay) = crossbeam_channel::unbounded();
         let shared = Arc::new(RwLock::new(SharedState::default()));
@@ -978,6 +1083,8 @@ mod tests {
                     n.fetch_add(1, Ordering::SeqCst);
                 })
             },
+            // Most tests are about what happens once the wheel base has settled.
+            settle,
         };
         let mut engine = Engine::new(
             settings,
@@ -1574,6 +1681,127 @@ mod tests {
         r.engine.on_vrs(VrsReply::Connection { connected: false });
         r.engine.on_vrs(VrsReply::Connection { connected: true });
         assert!(r.vrs_cmds().is_empty());
+    }
+
+    fn held_until(r: &Rig) -> Option<Instant> {
+        r.shared.read().unwrap().changes_held_until
+    }
+
+    #[test]
+    fn nothing_changes_in_the_first_seconds_after_the_wheel_base_connects() {
+        let mut r = rig_settling(settings());
+        assert!(held_until(&r).is_some(), "the window is told to wait");
+        r.overlay_cmds();
+
+        // A button press says why nothing opens.
+        r.press(7, Duration::from_secs(1));
+        let m = r.last_model().expect("a frame is shown");
+        assert!(
+            matches!(&m.status, OverlayStatus::Failed(why) if why.contains("wait 4 s")),
+            "{:?}",
+            m.status
+        );
+        assert!(m.items.is_empty(), "no list opens");
+        // The window's requests are refused too.
+        let at = r.t0 + Duration::from_secs(2);
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyProfileNow("Rally".into())),
+            at,
+        );
+        r.engine.handle(
+            EngineEvent::Ui(UiCommand::ApplyCalibrationNow {
+                name: "F28".into(),
+                calibration_profile: "F28 rim".into(),
+            }),
+            at,
+        );
+        assert!(r.vrs_cmds().is_empty(), "nothing is sent to the wheel base");
+        assert!(r.engine.needs_tick(), "the engine wakes up to end the hold");
+
+        // Once the hold is over, switching works again.
+        r.tick(SETTLE);
+        assert_eq!(held_until(&r), None);
+        r.press(7, SETTLE + Duration::from_millis(100));
+        assert_eq!(
+            r.last_model().unwrap().items,
+            ["GT3", "Formula", "Hypercar"]
+        );
+    }
+
+    #[test]
+    fn auto_rules_wait_for_the_end_of_the_hold() {
+        let mut s = settings();
+        s.auto_calibration.enabled = true;
+        s.auto_calibration.rules.push(CalibrationRule {
+            enabled: true,
+            wheel: wheel(),
+            calibration: "Formula rim".into(),
+        });
+        s.auto_profile.enabled = true;
+        s.auto_profile.rules.push(ProfileRule {
+            enabled: true,
+            game_id: "iracing".into(),
+            profile: "Hypercar".into(),
+        });
+        let mut r = rig_settling(s);
+        r.overlay_cmds();
+        let at = r.t0 + Duration::from_secs(1);
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::WheelConnected(wheel())),
+            at,
+        );
+        r.engine.handle(
+            EngineEvent::Detect(DetectEvent::GameStarted {
+                game_id: "iracing".into(),
+            }),
+            at,
+        );
+        r.tick(Duration::from_secs(3));
+        assert!(r.vrs_cmds().is_empty(), "held back");
+        assert!(r.overlay_cmds().is_empty(), "without a failure on screen");
+
+        r.tick(SETTLE);
+        let cmds = r.vrs_cmds();
+        assert!(
+            matches!(&cmds[..], [
+                VrsCmd::ApplyProfile(p),
+                VrsCmd::ApplyCalibration { name, .. }
+            ] if p == "Hypercar" && name == "Formula rim"),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn every_reconnection_starts_a_new_hold() {
+        let mut r = rig_settling(settings());
+        r.tick(SETTLE);
+        assert_eq!(held_until(&r), None);
+
+        let gone = r.t0 + Duration::from_secs(6);
+        r.engine.handle(
+            EngineEvent::Vrs(VrsReply::Connection { connected: false }),
+            gone,
+        );
+        let back = r.t0 + Duration::from_secs(10);
+        r.engine.handle(
+            EngineEvent::Vrs(VrsReply::Connection { connected: true }),
+            back,
+        );
+        assert_eq!(held_until(&r), Some(back + SETTLE));
+        r.overlay_cmds();
+        r.press(7, Duration::from_secs(12));
+        assert!(matches!(
+            &r.last_model().unwrap().status,
+            OverlayStatus::Failed(why) if why.contains("wait 3 s")
+        ));
+
+        // Unplugged during the hold: the hold ends with the connection.
+        r.engine.handle(
+            EngineEvent::Vrs(VrsReply::Connection { connected: false }),
+            r.t0 + Duration::from_secs(13),
+        );
+        assert_eq!(held_until(&r), None);
+        assert_eq!(r.engine.hold_until, None);
     }
 
     fn device_calibration_profiles(current: usize) -> VrsReply {

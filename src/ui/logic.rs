@@ -131,11 +131,17 @@ pub fn parse_exe_list(text: &str) -> Vec<String> {
 
 // ------------------------------------------------------------------------------ calibrations
 
-/// Make every calibration profile on the wheel base a calibration of the same name (the
-/// Calibrations tab lists the device's profiles directly). Existing entries are kept. Returns
-/// whether anything was added.
+/// Make the calibrations mirror the calibration profiles on the wheel base: each profile is a
+/// calibration of the same name (the Calibrations tab lists the device's profiles directly), and
+/// a calibration whose profile was deleted on the wheel base goes too, so it is no longer
+/// offered (e.g. in the Auto Calibration rules; a rule still naming it says so). Returns whether
+/// anything changed.
 pub fn sync_calibrations(settings: &mut Settings, on_device: &[String]) -> bool {
-    let mut added = false;
+    let before = settings.calibrations.len();
+    settings
+        .calibrations
+        .retain(|c| on_device.contains(&c.calibration_profile));
+    let mut added = settings.calibrations.len() != before;
     for name in on_device {
         if !settings.calibrations.iter().any(|c| &c.name == name) {
             settings.calibrations.push(crate::core::types::Calibration {
@@ -955,6 +961,37 @@ mod tests {
             "nothing new the second time"
         );
         s.validate().unwrap();
+    }
+
+    #[test]
+    fn calibration_profiles_deleted_on_the_device_are_removed() {
+        let mut s = Settings::default();
+        let names = |s: &Settings| -> Vec<String> {
+            s.calibrations.iter().map(|c| c.name.clone()).collect()
+        };
+        sync_calibrations(&mut s, &["dwheel".into(), "fwheel".into(), "gwheel".into()]);
+        s.auto_calibration
+            .rules
+            .push(crate::core::settings::CalibrationRule {
+                enabled: true,
+                wheel: DeviceSignature::new(0x1FC9, 0x8253),
+                calibration: "fwheel".into(),
+            });
+        assert!(sync_calibrations(
+            &mut s,
+            &["dwheel".into(), "gwheel".into()]
+        ));
+        assert_eq!(names(&s), ["dwheel", "gwheel"]);
+        assert_eq!(calibration_names(&s), ["dwheel", "gwheel"]);
+        // The rule keeps its choice (shown as not found) and the settings stay valid.
+        assert_eq!(s.auto_calibration.rules[0].calibration, "fwheel");
+        s.validate().unwrap();
+        // Recreated on the device: back again.
+        assert!(sync_calibrations(
+            &mut s,
+            &["dwheel".into(), "gwheel".into(), "fwheel".into()]
+        ));
+        assert_eq!(names(&s), ["dwheel", "gwheel", "fwheel"]);
     }
 
     #[test]

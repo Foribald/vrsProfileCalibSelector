@@ -48,6 +48,7 @@ impl SettingsApp {
                         .color(color::WARNING),
                 );
             }
+            self.hold_notice(ui);
         });
         ui.add_space(16.0);
 
@@ -63,7 +64,8 @@ impl SettingsApp {
                 .map(|(_, name)| name.as_str())
         };
         let busy = Busy {
-            locked: applying.is_some(),
+            // Also locked right after the wheel base connected (see `core::engine::SETTLE`).
+            locked: applying.is_some() || self.hold_left().is_some(),
             profile: applying_of(SelectorKind::Profile),
             calibration: applying_of(SelectorKind::Calibration),
         };

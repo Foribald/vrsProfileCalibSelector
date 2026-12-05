@@ -16,12 +16,11 @@ use windows::{
         Foundation::{EXCEPTION_ACCESS_VIOLATION, HANDLE, HMODULE},
         System::{
             Diagnostics::Debug::{
-                CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, IMAGEHLP_LINEW64,
-                ReadProcessMemory, RtlLookupFunctionEntry, RtlVirtualUnwind,
-                SYMBOL_INFOW, SYMOPT_DEFERRED_LOADS, SYMOPT_FAIL_CRITICAL_ERRORS,
-                SYMOPT_LOAD_LINES, SYMOPT_NO_PROMPTS, SYMOPT_UNDNAME, SetUnhandledExceptionFilter,
-                SymFromAddrW, SymGetLineFromAddrW64, SymInitializeW, SymSetOptions,
-                UNW_FLAG_NHANDLER,
+                CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, IMAGEHLP_LINEW64, ReadProcessMemory,
+                RtlLookupFunctionEntry, RtlVirtualUnwind, SYMBOL_INFOW, SYMOPT_DEFERRED_LOADS,
+                SYMOPT_FAIL_CRITICAL_ERRORS, SYMOPT_LOAD_LINES, SYMOPT_NO_PROMPTS, SYMOPT_UNDNAME,
+                SetUnhandledExceptionFilter, SymFromAddrW, SymGetLineFromAddrW64, SymInitializeW,
+                SymSetOptions, UNW_FLAG_NHANDLER,
             },
             LibraryLoader::{
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -233,10 +232,8 @@ impl Symbols {
             (*info).MaxNameLen = MAX_NAME as u32;
             SymFromAddrW(self.process, address, Some(&mut displacement), info).ok()?;
             let len = ((*info).NameLen as usize).min(MAX_NAME);
-            let name = String::from_utf16_lossy(std::slice::from_raw_parts(
-                (*info).Name.as_ptr(),
-                len,
-            ));
+            let name =
+                String::from_utf16_lossy(std::slice::from_raw_parts((*info).Name.as_ptr(), len));
             // Rust names come mangled ("_RNv..."); "{:#}" leaves out the hash suffix.
             Some(format!(
                 "{:#}+{displacement:#x}",
@@ -269,7 +266,9 @@ fn short_source_path(file: &str) -> &str {
         if let Some(i) = lower.find(marker) {
             // Skip "<index-name>\" after the marker.
             let rest = &file[i + marker.len()..];
-            return rest.split_once('\\').map_or(rest, |(_, crate_path)| crate_path);
+            return rest
+                .split_once('\\')
+                .map_or(rest, |(_, crate_path)| crate_path);
         }
     }
     if let Some(i) = lower.rfind("\\src\\") {
@@ -383,7 +382,9 @@ mod tests {
             .map(|&pc| symbols.describe(pc, pc.saturating_sub(1)))
             .collect();
         assert!(
-            names.iter().any(|n| n.contains("the_stack_walk_reaches_the_callers")),
+            names
+                .iter()
+                .any(|n| n.contains("the_stack_walk_reaches_the_callers")),
             "{names:#?}"
         );
     }

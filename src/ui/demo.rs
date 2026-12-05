@@ -99,6 +99,11 @@ pub fn demo_shared() -> SharedState {
         status: Some("Demo data".into()),
         applying: None,
         history: Arc::new(demo_history()),
+        // VRS_UI_DEMO_HOLD=<seconds>: show the window as right after the wheel base connected.
+        changes_held_until: std::env::var("VRS_UI_DEMO_HOLD")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s)),
     }
 }
 

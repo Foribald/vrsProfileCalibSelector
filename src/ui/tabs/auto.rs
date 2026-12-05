@@ -245,7 +245,18 @@ impl SettingsApp {
             ui.add_space(8.0);
 
             let wheels: Vec<DeviceSignature> = visible_signatures(&self.draft);
-            let calibrations = logic::calibration_names(&self.draft);
+            // The wheel base's calibration profiles once it reported them (like the profiles in
+            // Auto Profile), so a deleted one is no longer offered; the saved ones before that.
+            let reported = self.shared.calibration_profiles.as_ref();
+            let calibrations: Vec<String> = match reported {
+                Some(list) => list.names.clone(),
+                None => logic::calibration_names(&self.draft),
+            };
+            let missing_text = if reported.is_some() {
+                "\u{26A0} calibration not on the wheel base"
+            } else {
+                "\u{26A0} calibration does not exist"
+            };
             let mut remove: Option<usize> = None;
 
             if self.draft.auto_calibration.rules.is_empty() {
@@ -321,7 +332,7 @@ impl SettingsApp {
                                 if !rule.calibration.is_empty()
                                     && !calibrations.contains(&rule.calibration)
                                 {
-                                    warn_label(ui, "\u{26A0} calibration does not exist");
+                                    warn_label(ui, missing_text);
                                 }
                             });
                             ui.end_row();

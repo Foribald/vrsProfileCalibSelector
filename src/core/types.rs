@@ -288,4 +288,7 @@ pub struct SharedState {
     pub applying: Option<(SelectorKind, String)>,
     /// The last changes, newest first (see `core::history`).
     pub history: std::sync::Arc<Vec<super::history::HistoryEntry>>,
+    /// Right after startup or after the wheel base connected, no change is made until then
+    /// (`core::engine::SETTLE`): the window disables switching meanwhile.
+    pub changes_held_until: Option<std::time::Instant>,
 }
