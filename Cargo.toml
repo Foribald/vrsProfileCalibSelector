@@ -1,6 +1,6 @@
 [package]
 name = "vrs_profile_calib_selector"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "Controller-driven VRS DirectForce profile and calibration selector"
 

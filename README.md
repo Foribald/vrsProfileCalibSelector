@@ -91,6 +91,10 @@ cargo build --release
 cargo test
 ```
 
+For an exe to publish, use `scripts\build-release.ps1` (output in `target\dist\release\`): it keeps
+the user-profile folder (`C:\Users\<name>`) out of the source paths Rust writes into the exe. The
+`.pdb` beside it still holds some: keep it for reading crash stacks, don't publish it.
+
 The design and the multi-agent plan are in `docs/PLAN.md`; what was learned about the VRS SDK is in
 `docs/sdk-findings.md`; the hardware test list is `docs/RIG-CHECKLIST.md`.
 
