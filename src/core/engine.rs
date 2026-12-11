@@ -47,15 +47,7 @@ pub struct Hooks {
     /// The shared state changed: the open window repaints, or the tray-only loop updates the
     /// tray tooltip (neither is woken otherwise).
     pub shared_changed: Box<dyn Fn() + Send>,
-    /// How long changes are held back after startup and after the wheel base connects
-    /// ([`SETTLE`]; zero: no hold).
-    pub settle: Duration,
 }
-
-/// After startup and after the wheel base connects, no profile or calibration is changed for
-/// this long: the wheel base settles first. Auto-rule results wait and are applied when it
-/// ends; button presses and the window's requests are refused meanwhile.
-pub const SETTLE: Duration = Duration::from_secs(5);
 
 impl Hooks {
     /// The real thing: text-to-speech, the input layer's capture flag, the default state file.
@@ -68,7 +60,6 @@ impl Hooks {
             watch_keys: Box::new(crate::input::keyboard::set_watched_keys),
             settings_changed: Box::new(crate::auto::notify_settings_changed),
             shared_changed: Box::new(crate::ui::wake_ui),
-            settle: SETTLE,
         }
     }
 }
@@ -113,7 +104,7 @@ pub struct Engine {
     /// (the worker answers in order).
     in_flight: VecDeque<(SelectorKind, String, Source)>,
     history: History,
-    /// Changes are held back until then (see [`SETTLE`]); `None`: no hold.
+    /// Changes are held back until then (see [`settle_of`]); `None`: no hold.
     hold_until: Option<Instant>,
     /// Time of the event being handled.
     now: Instant,
@@ -144,7 +135,8 @@ impl Engine {
         let history = History::load(hooks.history_path.clone());
         let now = Instant::now();
         // Startup counts like a connection: nothing changes in the first seconds.
-        let hold_until = (!hooks.settle.is_zero()).then(|| now + hooks.settle);
+        let settle = settle_of(&settings);
+        let hold_until = (!settle.is_zero()).then(|| now + settle);
         let engine = Self {
             profile_sel: Selector::new(SelectorKind::Profile, timeout),
             calibration_sel: Selector::new(SelectorKind::Calibration, timeout),
@@ -643,15 +635,16 @@ impl Engine {
 
     // ------------------------------------------------------------------ settle hold
 
-    /// The wheel base just connected: hold changes back for [`Hooks::settle`].
+    /// The wheel base just connected: hold changes back for [`settle_of`].
     fn start_hold(&mut self) {
-        if self.hooks.settle.is_zero() {
+        let settle = settle_of(&self.settings);
+        if settle.is_zero() {
             return;
         }
-        let until = self.now + self.hooks.settle;
+        let until = self.now + settle;
         tracing::info!(
             "wheel base connected: no changes for {} s",
-            self.hooks.settle.as_secs()
+            settle.as_secs()
         );
         self.hold_until = Some(until);
         self.update_shared(|s| s.changes_held_until = Some(until));
@@ -982,6 +975,14 @@ fn timeout_of(settings: &Settings) -> Duration {
     Duration::from_millis(u64::from(settings.general.selection_timeout_ms))
 }
 
+/// After startup and after the wheel base connects, no profile or calibration is changed for
+/// this long (`general.settle_delay_s`; zero: no hold): the wheel base settles first. Auto-rule
+/// results wait and are applied when it ends; button presses and the window's requests are
+/// refused meanwhile. A changed value applies from the next hold on.
+fn settle_of(settings: &Settings) -> Duration {
+    Duration::from_secs(u64::from(settings.general.settle_delay_s))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -992,7 +993,7 @@ mod tests {
     use super::*;
     use crate::core::{
         history::Mode,
-        settings::{Binding, CalibrationRule, ProfileRule},
+        settings::{Binding, CalibrationRule, DEFAULT_SETTLE_DELAY_S, ProfileRule},
         types::{Calibration, DeviceSignature},
     };
 
@@ -1044,16 +1045,22 @@ mod tests {
         }
     }
 
-    fn rig_with(settings: Settings) -> Rig {
-        rig_full(settings, Duration::ZERO)
+    /// The default hold after startup / connection.
+    const SETTLE: Duration = Duration::from_secs(DEFAULT_SETTLE_DELAY_S as u64);
+
+    fn rig_with(mut settings: Settings) -> Rig {
+        // Most tests are about what happens once the wheel base has settled.
+        settings.general.settle_delay_s = 0;
+        rig_full(settings)
     }
 
-    /// With the real hold after startup / connection ([`SETTLE`]).
+    /// With the default hold after startup / connection ([`SETTLE`]).
     fn rig_settling(settings: Settings) -> Rig {
-        rig_full(settings, SETTLE)
+        assert_eq!(settings.general.settle_delay_s, DEFAULT_SETTLE_DELAY_S);
+        rig_full(settings)
     }
 
-    fn rig_full(settings: Settings, settle: Duration) -> Rig {
+    fn rig_full(settings: Settings) -> Rig {
         let (vrs_tx, vrs) = crossbeam_channel::unbounded();
         let (overlay_tx, overlay) = crossbeam_channel::unbounded();
         let shared = Arc::new(RwLock::new(SharedState::default()));
@@ -1083,8 +1090,6 @@ mod tests {
                     n.fetch_add(1, Ordering::SeqCst);
                 })
             },
-            // Most tests are about what happens once the wheel base has settled.
-            settle,
         };
         let mut engine = Engine::new(
             settings,
@@ -1696,8 +1701,9 @@ mod tests {
         // A button press says why nothing opens.
         r.press(7, Duration::from_secs(1));
         let m = r.last_model().expect("a frame is shown");
+        let wait = format!("wait {} s", SETTLE.as_secs() - 1);
         assert!(
-            matches!(&m.status, OverlayStatus::Failed(why) if why.contains("wait 4 s")),
+            matches!(&m.status, OverlayStatus::Failed(why) if why.contains(&wait)),
             "{:?}",
             m.status
         );
@@ -1777,31 +1783,65 @@ mod tests {
         r.tick(SETTLE);
         assert_eq!(held_until(&r), None);
 
-        let gone = r.t0 + Duration::from_secs(6);
+        let gone = r.t0 + SETTLE + Duration::from_secs(1);
         r.engine.handle(
             EngineEvent::Vrs(VrsReply::Connection { connected: false }),
             gone,
         );
-        let back = r.t0 + Duration::from_secs(10);
+        let back = SETTLE + Duration::from_secs(5);
         r.engine.handle(
             EngineEvent::Vrs(VrsReply::Connection { connected: true }),
-            back,
+            r.t0 + back,
         );
-        assert_eq!(held_until(&r), Some(back + SETTLE));
+        assert_eq!(held_until(&r), Some(r.t0 + back + SETTLE));
         r.overlay_cmds();
-        r.press(7, Duration::from_secs(12));
+        r.press(7, back + Duration::from_secs(2));
+        let wait = format!("wait {} s", SETTLE.as_secs() - 2);
         assert!(matches!(
             &r.last_model().unwrap().status,
-            OverlayStatus::Failed(why) if why.contains("wait 3 s")
+            OverlayStatus::Failed(why) if why.contains(&wait)
         ));
 
         // Unplugged during the hold: the hold ends with the connection.
         r.engine.handle(
             EngineEvent::Vrs(VrsReply::Connection { connected: false }),
-            r.t0 + Duration::from_secs(13),
+            r.t0 + back + Duration::from_secs(3),
         );
         assert_eq!(held_until(&r), None);
         assert_eq!(r.engine.hold_until, None);
+    }
+
+    #[test]
+    fn the_hold_lasts_as_long_as_configured() {
+        let mut s = settings();
+        s.general.settle_delay_s = 3;
+        let mut r = rig_full(s);
+        r.overlay_cmds();
+        r.press(7, Duration::from_secs(1));
+        assert!(matches!(
+            &r.last_model().unwrap().status,
+            OverlayStatus::Failed(why) if why.contains("wait 2 s")
+        ));
+        r.tick(Duration::from_secs(3));
+        assert_eq!(held_until(&r), None);
+
+        // A changed value applies from the next connection on.
+        let mut s = settings();
+        s.general.settle_delay_s = 7;
+        r.engine.handle(
+            EngineEvent::SettingsChanged(Box::new(s)),
+            r.t0 + Duration::from_secs(4),
+        );
+        let back = r.t0 + Duration::from_secs(6);
+        r.engine.handle(
+            EngineEvent::Vrs(VrsReply::Connection { connected: false }),
+            r.t0 + Duration::from_secs(5),
+        );
+        r.engine.handle(
+            EngineEvent::Vrs(VrsReply::Connection { connected: true }),
+            back,
+        );
+        assert_eq!(held_until(&r), Some(back + Duration::from_secs(7)));
     }
 
     fn device_calibration_profiles(current: usize) -> VrsReply {

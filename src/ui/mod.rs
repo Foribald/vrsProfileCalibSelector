@@ -302,7 +302,7 @@ impl SettingsApp {
     // ---- engine plumbing
 
     /// Time left before switching is allowed again (right after startup or after the wheel base
-    /// connected, see `core::engine::SETTLE`).
+    /// connected, see `general.settle_delay_s`).
     fn hold_left(&self) -> Option<Duration> {
         self.shared
             .changes_held_until

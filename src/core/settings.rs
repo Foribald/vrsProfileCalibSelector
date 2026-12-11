@@ -95,6 +95,9 @@ pub struct General {
     pub autostart: bool,
     /// Idle time after the last press before the highlighted entry is applied.
     pub selection_timeout_ms: u32,
+    /// After startup and after the wheel base connects, no profile or calibration is changed for
+    /// this many seconds (0: no delay).
+    pub settle_delay_s: u32,
     /// Announce the applied entry with text-to-speech.
     pub speak: bool,
     /// Override for the DirectForce Config Tool path (SDK source). `None` = default location.
@@ -109,12 +112,18 @@ impl Default for General {
         Self {
             autostart: false,
             selection_timeout_ms: 5000,
+            settle_delay_s: DEFAULT_SETTLE_DELAY_S,
             speak: false,
             config_tool_exe: None,
             minimize_to_tray: true,
         }
     }
 }
+
+/// Default of [`General::settle_delay_s`].
+pub const DEFAULT_SETTLE_DELAY_S: u32 = 10;
+/// Upper bound of [`General::settle_delay_s`].
+pub const MAX_SETTLE_DELAY_S: u32 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -338,6 +347,12 @@ impl Settings {
             self.general.selection_timeout_ms = t2;
             fixed.push(format!("selection_timeout_ms {t} -> {t2}"));
         }
+        let d = self.general.settle_delay_s;
+        let d2 = d.min(MAX_SETTLE_DELAY_S);
+        if d2 != d {
+            self.general.settle_delay_s = d2;
+            fixed.push(format!("settle_delay_s {d} -> {d2}"));
+        }
         let o = self.overlay.opacity;
         let o2 = if o.is_finite() {
             o.clamp(0.05, 1.0)
@@ -365,6 +380,12 @@ impl Settings {
             problems.push(format!(
                 "selection_timeout_ms must be 500..=60000 (got {})",
                 self.general.selection_timeout_ms
+            ));
+        }
+        if self.general.settle_delay_s > MAX_SETTLE_DELAY_S {
+            problems.push(format!(
+                "settle_delay_s must be 0..={MAX_SETTLE_DELAY_S} (got {})",
+                self.general.settle_delay_s
             ));
         }
         if !(0.05..=1.0).contains(&self.overlay.opacity) {

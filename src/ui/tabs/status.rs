@@ -64,7 +64,7 @@ impl SettingsApp {
                 .map(|(_, name)| name.as_str())
         };
         let busy = Busy {
-            // Also locked right after the wheel base connected (see `core::engine::SETTLE`).
+            // Also locked right after the wheel base connected (see `general.settle_delay_s`).
             locked: applying.is_some() || self.hold_left().is_some(),
             profile: applying_of(SelectorKind::Profile),
             calibration: applying_of(SelectorKind::Calibration),

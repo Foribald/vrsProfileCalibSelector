@@ -121,6 +121,19 @@ impl SettingsApp {
                     self.draft.general.selection_timeout_ms as f32 / 1000.0
                 ));
             });
+            ui.horizontal(|ui| {
+                ui.label("Startup delay:");
+                ui.add(
+                    egui::DragValue::new(&mut self.draft.general.settle_delay_s)
+                        .range(0..=crate::core::settings::MAX_SETTLE_DELAY_S)
+                        .speed(0.1)
+                        .suffix(" s"),
+                );
+                ui.weak(
+                    "nothing is switched for this long after the app starts and after the wheel \
+                     base connects (0 = no delay)",
+                );
+            });
             ui.checkbox(
                 &mut self.draft.general.speak,
                 "Speak the applied entry (text to speech, useful in exclusive fullscreen)",

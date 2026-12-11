@@ -94,7 +94,7 @@ impl SettingsApp {
             let mut op: Option<ListOp> = None;
             let mut apply: Option<String> = None;
 
-            // Not right after the wheel base connected (see `core::engine::SETTLE`).
+            // Not right after the wheel base connected (see `general.settle_delay_s`).
             let can_switch = self.shared.vrs_connected && self.hold_left().is_none();
             egui::Grid::new("profiles_grid")
                 .striped(true)
@@ -191,7 +191,7 @@ impl SettingsApp {
             let mut op: Option<ListOp> = None;
             let mut apply: Option<String> = None;
 
-            // Not right after the wheel base connected (see `core::engine::SETTLE`).
+            // Not right after the wheel base connected (see `general.settle_delay_s`).
             let can_switch = self.shared.vrs_connected && self.hold_left().is_none();
             egui::Grid::new("calibrations_grid")
                 .striped(true)
